@@ -1,7 +1,7 @@
 Author: AI Agent (OpenCode)
 Date: 2026-12-02
 Task: TASK-014
-Status: In Review
+Status: Completed
 
 # TASK-014: Detect Jupyter Environments From Their Real Markers
 
@@ -182,12 +182,29 @@ repeat run in the container is still the final live confirmation.
 
 ## Documentation Updates
 
+- `docs/DEVELOPMENT.md`: Linux marker list now names all five Jupyter markers, states that only
+  names are read, and that `JUPYTER_TOKEN` is never touched.
+- `CHANGELOG.md`: new 1.2.2 Fixed bullet for Jupyter server markers; closing caveat updated to
+  record the live Kubernetes/Jupyter run instead of claiming no live run happened.
+- `README.md` needed no change: it does not enumerate individual markers.
+
 ## Git Commit
 
-- Commit Message:
-- Commit Hash:
+- Commit Message: `fix(linux): detect Jupyter server markers [TASK-014]`
+- Commit Hash: `ffea185`
 
 ## Final Report
+
+The `Environment` row reported `Kubernetes` in the managed Jupyter pod because detection only
+looked for `JUPYTER_RUNTIME_DIR` and `JPY_PARENT_PID`, while that pod exports
+`JUPYTER_SERVER_URL`, `JUPYTER_SERVER_ROOT`, and `JUPYTER_PORT`. Detection now goes through a
+pure `jupyter_marker_present` helper that checks the five marker names and never reads a value,
+so the row becomes `Kubernetes / Jupyter`. Existing combinations (`Docker / Jupyter`,
+`WSL2 / Docker`) and all Windows/macOS output are unchanged.
+
+Validation: `cargo fmt --check`, clippy `-D warnings`, 60 unit tests, release build, 35 script
+tests, and the manifest shape check all pass. QA accepted in two rounds (code, then the
+CHANGELOG wording fix), both independent `qa-review` subagent runs.
 
 ## Notes and Limitations
 
