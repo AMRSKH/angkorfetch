@@ -38,5 +38,6 @@ Every release produces 9 verifiable artifacts:
 ## Workflows Reference
 
 - [`.github/workflows/release.yml`](../.github/workflows/release.yml): Compiles all platform targets, builds deb/rpm packages, computes checksums, verifies all assets are present, creates GitHub release, and invokes package sync.
+  The macOS x86_64 build uses `macos-15-intel`; `macos-latest` is an Apple Silicon runner.
 - [`.github/workflows/sync-packages.yml`](../.github/workflows/sync-packages.yml): Reusable workflow triggered after release. Downloads `checksums.txt`, runs `scripts/sync_package_manifests.py`, updates `Formula/angkorfetch.rb` and `winget-pkgs/`, commits to branch `automation/sync-packages-vX.Y.Z`, and opens a pull request.
 - [`scripts/sync_package_manifests.py`](../scripts/sync_package_manifests.py): Deterministic generator/patcher for Homebrew formula and WinGet manifests. Preserves line endings, renders the formula from a template written to pass `brew audit --strict`, and fails on missing artifacts. CI does not run `brew audit`; `--check` only confirms the committed formula matches the generator.
