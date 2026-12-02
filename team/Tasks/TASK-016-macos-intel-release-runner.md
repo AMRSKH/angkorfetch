@@ -1,7 +1,7 @@
 Author: AngkorFetch maintenance
 Date: 2026-12-03
 Task: TASK-016
-Status: In Review
+Status: Completed
 
 # TASK-016: Route the macOS Intel release build to an Intel runner
 
@@ -42,5 +42,15 @@ Verdict: Accepted
 
 ## Git Commit
 
-- Commit Message:
-- Commit Hash:
+- Commit Message: `ci(release): use Intel runner for macOS x86_64 [TASK-016]`
+- Commit Hash: `3999d40`
+
+## Final Report
+
+- [Tagged workflow](https://github.com/AMRSKH/angkorfetch/actions/runs/46960520280)
+  passed. [v1.2.2](https://github.com/AMRSKH/angkorfetch/releases/tag/v1.2.2)
+  is public with all nine expected assets, including both macOS archives.
+- All eight downloadable packages have entries in the published `checksums.txt`.
+- The generated Homebrew and WinGet sync branch was pushed; repository settings
+  prevented the workflow from opening the PR.
+- The website deployment was verified on `/` and `/km/`, both showing v1.2.2.
