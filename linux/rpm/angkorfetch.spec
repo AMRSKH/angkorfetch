@@ -1,5 +1,5 @@
 Name:     angkorfetch
-Version:  1.2.1
+Version:  1.2.2
 Release:  1%{?dist}
 Summary:  A fast, cross-platform system fetch tool
 
@@ -32,6 +32,9 @@ install -Dm644 README.md %{buildroot}%{_docdir}/%{name}/README.md
 %license LICENSE
 
 %changelog
+* Wed Dec 02 2026 AMRSKH <inforithseyhacambo@gmail.com> - 1.2.2-1
+- Container and environment-aware CPU, memory, disk, GPU, and privilege detection (Linux cgroups v1/v2)
+
 * Mon Nov 02 2026 AMRSKH <inforithseyhacambo@gmail.com> - 1.2.1-1
 - Fix battery, display, GPU, and package detection on Linux, macOS, and Windows
 

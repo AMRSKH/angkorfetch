@@ -1,0 +1,51 @@
+# Changelog
+
+Notable changes to AngkorFetch, newest first. Each release lists what was added, changed, and
+fixed; user-facing detail lives in [README.md](README.md) and the data sources are in
+[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+
+## [1.2.2] - 2026-12-02
+
+### Added
+
+- Linux environment detection from several independent signals (files, cgroup layout, kernel
+  strings, DMI, `/proc/cpuinfo`, and named markers). Values: `Docker`, `Podman`, `Kubernetes`,
+  `LXC/LXD`, `WSL`/`WSL2`, `Virtual Machine (<vendor>)`, `VPS (<vendor>)`, `Jupyter`, `Physical`,
+  `Unknown`, combined when true (`Docker / Kubernetes`, `WSL2 / Docker`, `Docker / Jupyter`).
+- cgroup v2 and v1 CPU reporting: `cpu.max` and `cpu.cfs_quota_us`/`cpu.cfs_period_us` quotas,
+  `cpuset.cpus.effective`/`cpuset.cpus` affinity, fractional allocations such as `0.15 vCPU`,
+  and the `Host CPU` / `CPU Limit` rows.
+- Container-scoped `CPU Usage` from `cpu.stat` / `cpuacct.usage` sampled around the existing
+  200 ms reading window (`50.0% of 0.15 vCPU`, or `7.5% of a core` without a quota).
+- Memory limit, usage, free, and swap rows from `memory.max`/`memory.current` and
+  `memory.limit_in_bytes`/`memory.usage_in_bytes` (v1 and v2), plus `memory.swap.max`/
+  `memory.swap.current` and the `memory.memsw.*` pair.
+- `Disk Quota` (reports `Unknown` inside a container, because `std` has no `statfs`), `User`
+  (`jovyan (UID 1000)`, plus `EUID` when it differs), and `Privileges` (`root`,
+  `Restricted (NoNewPrivs)`, or `Normal`) rows.
+- ` (no device access)` note on `GPU` when a container cannot see `/dev/dri` or `/dev/nvidia0`.
+
+### Changed
+
+- Version bumped to 1.2.2 in `Cargo.toml` and the `angkorfetch` entry of `Cargo.lock`; no
+  dependency was added, removed, or upgraded.
+- `Environment` is printed directly after `OS` on Linux, and inserted after `Serial` with
+  `--hinfo`. No new command-line flags.
+- README and `docs/DEVELOPMENT.md` document the new rows and data sources.
+
+### Fixed
+
+- A container with swap disabled shows no `Swap` row instead of a bogus `0 B / 0 B`, and a zero
+  memory limit is reported without a percentage instead of dividing by zero.
+- Hyper-V and Azure guests are detected from SMBIOS (`Microsoft Corporation` + `Virtual Machine`)
+  or an x86 `hypervisor` CPU flag instead of falling back to `Physical`.
+- Cloud providers are labelled `VPS (vendor)` rather than `Virtual Machine (vendor)`.
+
+Windows and macOS output is unchanged. Linux container and cgroup behaviour is covered by unit
+tests with fixtures on Windows; no live Docker, Podman, Kubernetes, LXC/LXD, WSL2, or bare-metal
+Linux run was performed for this release, so those rows are the code's documented behaviour, not
+captured output.
+
+## [1.2.1]
+
+Previous release, published before this changelog existed; no release notes were recorded.

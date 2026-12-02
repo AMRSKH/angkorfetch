@@ -1279,6 +1279,829 @@ fn get_ip() -> String {
     "Disconnected".to_string()
 }
 
+// ── Container & environment detection (Linux) ───────────────────────────────
+//
+// Detection is file-driven: /proc and /sys/fs/cgroup are plain text, so no
+// crate, subprocess, or elevated privilege is needed. Every reader returns
+// `Option`; a missing or malformed file drops the matching row instead of
+// printing a guessed number.
+
+/// cgroup v2 membership from the `0::/path` line of `/proc/self/cgroup`.
+#[cfg(any(target_os = "linux", test))]
+fn parse_cgroup_v2_path(text: &str) -> Option<String> {
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("0::") {
+            return Some(rest.trim().trim_start_matches('/').to_string());
+        }
+    }
+    None
+}
+
+/// cgroup v1 membership for one controller, e.g. `4:cpu,cpuacct:/docker/abc`.
+#[cfg(any(target_os = "linux", test))]
+fn parse_cgroup_v1_path(text: &str, controller: &str) -> Option<String> {
+    for line in text.lines() {
+        let fields: Vec<&str> = line.splitn(3, ':').collect();
+        if fields.len() == 3 && fields[1].split(',').any(|c| c == controller) {
+            return Some(fields[2].trim().trim_start_matches('/').to_string());
+        }
+    }
+    None
+}
+
+/// cgroup v2 `cpu.max`: `"<quota> <period>"`; `max` or a zero field is unlimited.
+#[cfg(any(target_os = "linux", test))]
+fn parse_cpu_max(text: &str) -> Option<(u64, u64)> {
+    let mut parts = text.split_whitespace();
+    let quota = parts.next()?;
+    let period = parts.next()?;
+    if quota == "max" {
+        return None;
+    }
+    let quota: u64 = quota.parse().ok()?;
+    let period: u64 = period.parse().ok()?;
+    if quota == 0 || period == 0 {
+        return None;
+    }
+    Some((quota, period))
+}
+
+/// cgroup v1 quota/period pair; `-1` (and any non-positive value) is unlimited,
+/// and a missing period falls back to the kernel default of 100000.
+#[cfg(any(target_os = "linux", test))]
+fn parse_cpu_quota_v1(quota: &str, period: &str) -> Option<(u64, u64)> {
+    let quota: i64 = quota.trim().parse().ok()?;
+    if quota <= 0 {
+        return None;
+    }
+    let period = period
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|p| *p > 0)
+        .unwrap_or(100_000);
+    Some((quota as u64, period))
+}
+
+/// cgroup v2 `cpu.stat` `usage_usec` line, in microseconds.
+#[cfg(any(target_os = "linux", test))]
+fn parse_cpu_stat_usage(text: &str) -> Option<u64> {
+    for line in text.lines() {
+        let mut fields = line.split_whitespace();
+        if fields.next() == Some("usage_usec") {
+            return fields.next()?.parse().ok();
+        }
+    }
+    None
+}
+
+/// cgroup v1 `cpuacct.usage`, stored in nanoseconds, converted to microseconds.
+#[cfg(any(target_os = "linux", test))]
+fn parse_cpuacct_usage(text: &str) -> Option<u64> {
+    let nanoseconds: u64 = text.trim().parse().ok()?;
+    Some(nanoseconds / 1000)
+}
+
+/// Number of CPUs in a cpuset list such as `"0-3,8-9"` (6).
+#[cfg(any(target_os = "linux", test))]
+fn parse_cpuset_count(text: &str) -> Option<usize> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let mut total: usize = 0;
+    for part in text.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            return None;
+        }
+        match part.split_once('-') {
+            Some((low, high)) => {
+                let low: usize = low.trim().parse().ok()?;
+                let high: usize = high.trim().parse().ok()?;
+                let size = high.checked_sub(low)?.checked_add(1)?;
+                total = total.checked_add(size)?;
+            }
+            None => {
+                part.parse::<usize>().ok()?;
+                total = total.checked_add(1)?;
+            }
+        }
+    }
+    if total == 0 {
+        None
+    } else {
+        Some(total)
+    }
+}
+
+/// A memory limit in bytes. `max`, `0`, and values at or above 1 << 60 (which
+/// covers the cgroup v1 sentinel 9223372036854771712) mean "unlimited".
+#[cfg(any(target_os = "linux", test))]
+fn parse_cgroup_limit_bytes(text: &str) -> Option<u64> {
+    let text = text.trim();
+    if text.is_empty() || text == "max" {
+        return None;
+    }
+    let bytes: u64 = text.parse().ok()?;
+    if bytes == 0 || bytes >= (1u64 << 60) {
+        return None;
+    }
+    Some(bytes)
+}
+
+/// A plain numeric cgroup field; `max` and any other text yield `None`.
+#[cfg(any(target_os = "linux", test))]
+fn parse_u64_field(text: &str) -> Option<u64> {
+    text.trim().parse().ok()
+}
+
+/// Real and effective UID from `/proc/self/status`.
+#[cfg(any(target_os = "linux", test))]
+fn parse_proc_uid(text: &str) -> Option<(u32, u32)> {
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("Uid:") {
+            let mut ids = rest.split_whitespace();
+            let real: u32 = ids.next()?.parse().ok()?;
+            let effective: u32 = ids.next()?.parse().ok()?;
+            return Some((real, effective));
+        }
+    }
+    None
+}
+
+/// `NoNewPrivs` flag from `/proc/self/status`.
+#[cfg(any(target_os = "linux", test))]
+fn parse_no_new_privs(text: &str) -> Option<bool> {
+    for line in text.lines() {
+        if let Some(rest) = line.trim().strip_prefix("NoNewPrivs:") {
+            return rest.trim().parse::<u8>().ok().map(|flag| flag != 0);
+        }
+    }
+    None
+}
+
+/// WSL kernel marker: `WSL2` for the microsoft-standard kernel, `WSL` for the
+/// older 4.x one.
+#[cfg(any(target_os = "linux", test))]
+fn parse_wsl_marker(kernel: &str) -> Option<&'static str> {
+    let kernel = kernel.to_ascii_lowercase();
+    if kernel.contains("microsoft-standard") || kernel.contains("wsl2") {
+        Some("WSL2")
+    } else if kernel.contains("microsoft") {
+        Some("WSL")
+    } else {
+        None
+    }
+}
+
+/// Hypervisor or cloud vendor from DMI strings and the cpuid hypervisor flag.
+#[cfg(any(target_os = "linux", test))]
+fn parse_virt_vendor(product: &str, vendor: &str, cpuinfo: &str) -> Option<&'static str> {
+    let hay = format!("{product} {vendor} {cpuinfo}").to_ascii_lowercase();
+    const MARKERS: [(&str, &str); 12] = [
+        ("amazon ec2", "Amazon EC2"),
+        ("google compute engine", "Google Compute Engine"),
+        ("digitalocean", "DigitalOcean"),
+        ("microsoft azure", "Microsoft Azure"),
+        ("vmware", "VMware"),
+        ("virtualbox", "VirtualBox"),
+        ("innotek", "VirtualBox"),
+        ("kvm", "KVM"),
+        ("qemu", "QEMU"),
+        ("xen", "Xen"),
+        ("bochs", "Bochs"),
+        ("hyper-v", "Hyper-V"),
+    ];
+    for (marker, name) in MARKERS {
+        if hay.contains(marker) {
+            return Some(name);
+        }
+    }
+    // Microsoft DMI alone is not proof: a bare-metal Surface also reports
+    // `Microsoft Corporation`. The guest signature is the pair — product_name
+    // `Virtual Machine` *and* vendor `Microsoft Corporation` — and it holds on
+    // arm64, where /proc/cpuinfo has no `hypervisor` token at all.
+    let microsoft = hay.contains("microsoft corporation");
+    let virtual_machine = hay.contains("virtual machine");
+    if microsoft && virtual_machine {
+        return Some("Hyper-V");
+    }
+    // On x86 the cpuid flag is the general proof; Microsoft + flag is still the
+    // Hyper-V family, anything else with the flag is a generic hypervisor.
+    if hay.contains("hypervisor") {
+        if microsoft {
+            return Some("Hyper-V");
+        }
+        return Some("Hypervisor");
+    }
+    None
+}
+
+/// Lowercases only when there is something to lower, so a caller that already
+/// lowered `/proc` text (the ~100 KB `mountinfo`) is not charged twice.
+#[cfg(any(target_os = "linux", test))]
+fn ascii_lower(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        std::borrow::Cow::Owned(text.to_ascii_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
+/// Container runtime marker: `Docker`, `Podman`, or `LXC/LXD`.
+#[cfg(any(target_os = "linux", test))]
+fn parse_container_runtime(
+    cgroup: &str,
+    mountinfo: &str,
+    docker_file: bool,
+    podman_file: bool,
+) -> Option<&'static str> {
+    let cgroup = ascii_lower(cgroup);
+    let mountinfo = ascii_lower(mountinfo);
+    if podman_file || cgroup.contains("libpod") || mountinfo.contains("libpod") {
+        return Some("Podman");
+    }
+    if docker_file
+        || cgroup.contains("/docker/")
+        || cgroup.contains("docker-")
+        || cgroup.contains("docker.service")
+    {
+        return Some("Docker");
+    }
+    if mountinfo.contains("lxc") || cgroup.contains("lxc") {
+        return Some("LXC/LXD");
+    }
+    None
+}
+
+/// Kubernetes marker from cgroup paths (`kubepods`), mountinfo, or the
+/// `KUBERNETES_SERVICE_HOST` variable.
+#[cfg(any(target_os = "linux", test))]
+fn parse_kubernetes_marker(cgroup: &str, mountinfo: &str, service_env: bool) -> bool {
+    if service_env {
+        return true;
+    }
+    let cgroup = ascii_lower(cgroup);
+    let mountinfo = ascii_lower(mountinfo);
+    let has_marker = |needle: &str| cgroup.contains(needle) || mountinfo.contains(needle);
+    has_marker("kubepods") || has_marker("kubelet") || has_marker("kubernetes")
+}
+
+/// Independent detection signals gathered by `collect_limits` (or a test).
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, Default)]
+struct EnvSignals<'a> {
+    wsl: Option<&'a str>,
+    runtime: Option<&'a str>,
+    kubernetes: bool,
+    jupyter: bool,
+    virt: Option<&'a str>,
+    proc_readable: bool,
+}
+
+/// Cloud vendors are billed as VPS; everything else is a plain virtual machine.
+#[cfg(any(target_os = "linux", test))]
+fn is_cloud_vendor(vendor: &str) -> bool {
+    matches!(
+        vendor,
+        "Amazon EC2" | "Google Compute Engine" | "DigitalOcean" | "Microsoft Azure"
+    )
+}
+
+/// One `Environment` value such as `Docker / Kubernetes`, `WSL2 / Docker`,
+/// `VPS (Amazon EC2)`, `Virtual Machine (KVM)`, `Physical`, or `Unknown`.
+#[cfg(any(target_os = "linux", test))]
+fn detect_environment(signals: &EnvSignals) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    if let Some(wsl) = signals.wsl {
+        parts.push(wsl);
+    }
+    if let Some(runtime) = signals.runtime {
+        parts.push(runtime);
+    }
+    if signals.kubernetes {
+        parts.push("Kubernetes");
+    }
+    if signals.jupyter {
+        parts.push("Jupyter");
+    }
+    if !parts.is_empty() {
+        return parts.join(" / ");
+    }
+    if let Some(virt) = signals.virt {
+        if is_cloud_vendor(virt) {
+            return format!("VPS ({virt})");
+        }
+        return format!("Virtual Machine ({virt})");
+    }
+    if signals.proc_readable {
+        "Physical".to_string()
+    } else {
+        "Unknown".to_string()
+    }
+}
+
+/// Everything `collect_limits` could read, and nothing it could not.
+#[cfg(any(target_os = "linux", test))]
+#[derive(Default, Debug)]
+struct ResourceLimits {
+    container: bool,
+    cpu: Option<(u64, u64)>,
+    cpu_usage: Option<String>,
+    cpuset: Option<usize>,
+    mem_limit: Option<u64>,
+    mem_used: Option<u64>,
+    swap_limit: Option<u64>,
+    swap_used: Option<u64>,
+    uid: Option<(u32, u32)>,
+    user: Option<String>,
+    no_new_privs: Option<bool>,
+    gpu_accessible: Option<bool>,
+    disk_quota: Option<String>,
+}
+
+/// What the host itself reports; the planner decides which labels to print.
+#[cfg(any(target_os = "linux", test))]
+struct HostView<'a> {
+    cpu: &'a str,
+    cpu_model: &'a str,
+    cpu_usage: &'a str,
+    gpu: &'a str,
+    gpu_usage: &'a str,
+    ram: &'a str,
+    disk: &'a str,
+    cores: usize,
+    total_mem: u64,
+    avail_cores: Option<usize>,
+}
+
+/// Binary units, one decimal, trailing `.0` trimmed: `536870912` -> `512 MiB`.
+#[cfg(any(target_os = "linux", test))]
+fn fmt_bytes_short(bytes: u64) -> String {
+    const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    let text = format!("{value:.1}");
+    let text = text.strip_suffix(".0").unwrap_or(&text);
+    format!("{text} {}", UNITS[unit])
+}
+
+/// `used / limit (pct)` with the same binary units as `fmt_bytes_short`.
+/// A zero limit never divides: the percentage is simply omitted.
+#[cfg(any(target_os = "linux", test))]
+fn fmt_mem_usage(used: u64, limit: u64) -> String {
+    if limit == 0 {
+        return format!("{} / {}", fmt_bytes_short(used), fmt_bytes_short(limit));
+    }
+    let pct = used as f64 / limit as f64 * 100.0;
+    format!(
+        "{} / {} ({pct:.1}%)",
+        fmt_bytes_short(used),
+        fmt_bytes_short(limit)
+    )
+}
+
+/// CPU allocation from a quota pair and/or a cpuset, in whole vCPU hundredths
+/// so no float rounding can drift the fixture.
+#[cfg(any(target_os = "linux", test))]
+fn fmt_cpu_limit(quota: Option<(u64, u64)>, cpuset: Option<usize>) -> Option<String> {
+    if let Some((quota, period)) = quota {
+        if period == 0 {
+            return None;
+        }
+        let hundredths = (quota as u128)
+            .saturating_mul(100)
+            .saturating_add(period as u128 / 2)
+            / period as u128;
+        let mut hundredths = hundredths.min(u64::MAX as u128) as u64;
+        let mut suffix = String::new();
+        if let Some(cores) = cpuset {
+            let cap = (cores as u64).saturating_mul(100);
+            if cap < hundredths {
+                hundredths = cap;
+                suffix = format!(" ({cores} cores)");
+            }
+        }
+        let value = {
+            let whole = hundredths / 100;
+            let rest = hundredths % 100;
+            let tenths = rest / 10;
+            if rest == 0 {
+                format!("{whole} vCPU")
+            } else if tenths * 10 == rest {
+                format!("{whole}.{tenths} vCPU")
+            } else {
+                format!("{whole}.{rest:02} vCPU")
+            }
+        };
+        return Some(format!("{value}{suffix}"));
+    }
+    if let Some(cores) = cpuset {
+        return Some(format!("{cores} cores (cpuset)"));
+    }
+    None
+}
+
+/// Container CPU usage from a usage delta. With a quota the figure is a share
+/// of the allocated vCPU (`50.0% of 0.15 vCPU`), otherwise of one core
+/// (`7.5% of a core`). Integer maths only, one decimal.
+#[cfg(any(target_os = "linux", test))]
+fn fmt_container_cpu_usage(
+    delta_usec: u64,
+    elapsed_usec: u64,
+    quota: Option<(u64, u64)>,
+) -> Option<String> {
+    if elapsed_usec == 0 {
+        return None;
+    }
+    if let Some((quota, period)) = quota.filter(|(quota, period)| *quota > 0 && *period > 0) {
+        let tenths = (delta_usec as u128)
+            .saturating_mul(1000)
+            .saturating_mul(period as u128)
+            / (elapsed_usec as u128 * quota as u128);
+        let tenths = u64::try_from(tenths).unwrap_or(u64::MAX);
+        let limit = fmt_cpu_limit(Some((quota, period)), None)?;
+        return Some(format!("{}.{}% of {limit}", tenths / 10, tenths % 10));
+    }
+    let tenths = (delta_usec as u128).saturating_mul(1000) / elapsed_usec as u128;
+    let tenths = u64::try_from(tenths).unwrap_or(u64::MAX);
+    Some(format!("{}.{}% of a core", tenths / 10, tenths % 10))
+}
+
+/// `User` value: `name (UID N)`, plus `, EUID M` when it differs.
+#[cfg(any(target_os = "linux", test))]
+fn user_row(limits: &ResourceLimits) -> Option<String> {
+    let (real, effective) = limits.uid?;
+    let label = match &limits.user {
+        Some(name) => format!("{name} (UID {real})"),
+        None => format!("UID {real}"),
+    };
+    if effective != real {
+        return Some(format!("{label}, EUID {effective}"));
+    }
+    Some(label)
+}
+
+/// `Privileges` value: `root`, `Restricted (NoNewPrivs)`, or `Normal` inside a
+/// container. Omitted everywhere else.
+#[cfg(any(target_os = "linux", test))]
+fn privilege_summary(limits: &ResourceLimits) -> Option<String> {
+    if matches!(limits.uid, Some((_, 0))) {
+        return Some("root".to_string());
+    }
+    if limits.no_new_privs == Some(true) {
+        return Some("Restricted (NoNewPrivs)".to_string());
+    }
+    if limits.container {
+        return Some("Normal".to_string());
+    }
+    None
+}
+
+/// The single owner of the CPU/GPU/memory/container row layout. A limit row is
+/// printed only when the value is finite and smaller than the host value, so a
+/// physical machine or a full VPS keeps exactly the rows it had before.
+/// `Environment` is owned by `main()` and never emitted here.
+#[cfg(any(target_os = "linux", test))]
+fn resource_rows(host: &HostView, limits: &ResourceLimits) -> Vec<(&'static str, String)> {
+    let mut rows: Vec<(&'static str, String)> = Vec::new();
+
+    let quota_limited = limits.cpu.is_some_and(|(quota, period)| {
+        period > 0 && (quota as u128) < (host.cores as u128) * (period as u128)
+    });
+    let cpuset_limited = limits.cpuset.is_some_and(|cores| cores < host.cores);
+
+    if quota_limited || cpuset_limited {
+        rows.push(("CPU", host.cpu_model.to_string()));
+        let host_cpu = match host
+            .avail_cores
+            .filter(|avail| *avail > 0 && *avail < host.cores)
+        {
+            Some(avail) => format!(
+                "{} vCPU [{avail} of {} CPUs available]",
+                host.cores, host.cores
+            ),
+            None => format!("{} vCPU", host.cores),
+        };
+        rows.push(("Host CPU", host_cpu));
+        if let Some(limit) = fmt_cpu_limit(limits.cpu, limits.cpuset) {
+            rows.push(("CPU Limit", limit));
+        }
+    } else {
+        rows.push(("CPU", host.cpu.to_string()));
+    }
+
+    let cpu_usage = if limits.container {
+        limits
+            .cpu_usage
+            .clone()
+            .unwrap_or_else(|| host.cpu_usage.to_string())
+    } else {
+        host.cpu_usage.to_string()
+    };
+    rows.push(("CPU Usage", cpu_usage));
+
+    let mut gpu = host.gpu.to_string();
+    if limits.container
+        && limits.gpu_accessible == Some(false)
+        && host.gpu != "Unknown"
+        && host.gpu != "N/A"
+    {
+        gpu = format!("{gpu} (no device access)");
+    }
+    rows.push(("GPU", gpu));
+    rows.push(("GPU Usage", host.gpu_usage.to_string()));
+
+    if let Some(limit) = limits.mem_limit.filter(|limit| *limit < host.total_mem) {
+        rows.push(("Host RAM", fmt_bytes_short(host.total_mem)));
+        let limit_text = match limits.mem_used {
+            Some(used) => format!(
+                "{} ({} free)",
+                fmt_bytes_short(limit),
+                fmt_bytes_short(limit.saturating_sub(used))
+            ),
+            None => fmt_bytes_short(limit),
+        };
+        rows.push(("RAM Limit", limit_text));
+        if let Some(used) = limits.mem_used {
+            rows.push(("RAM Usage", fmt_mem_usage(used, limit)));
+        }
+    } else {
+        rows.push(("Memory", host.ram.to_string()));
+    }
+
+    if let Some(limit) = limits.swap_limit.filter(|limit| *limit > 0) {
+        let text = match limits.swap_used {
+            Some(used) => format!(
+                "{} / {} ({:.1}%)",
+                fmt_bytes_short(used),
+                fmt_bytes_short(limit),
+                used as f64 / limit as f64 * 100.0
+            ),
+            None => fmt_bytes_short(limit),
+        };
+        rows.push(("Swap", text));
+    }
+
+    rows.push(("Disk", host.disk.to_string()));
+
+    if limits.container {
+        rows.push((
+            "Disk Quota",
+            limits
+                .disk_quota
+                .clone()
+                .unwrap_or_else(|| "Unknown".to_string()),
+        ));
+        if let Some(user) = user_row(limits) {
+            rows.push(("User", user));
+        }
+    }
+    if let Some(privileges) = privilege_summary(limits) {
+        rows.push(("Privileges", privileges));
+    }
+
+    rows
+}
+
+// ── Container detection I/O (Linux only) ────────────────────────────────────
+
+/// Whole file, trimmed; `None` when it is missing, unreadable, or blank.
+#[cfg(target_os = "linux")]
+fn read_trimmed(path: &str) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let text = text.trim();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text.to_string())
+    }
+}
+
+/// Joins a cgroup base directory, a relative path, and a file name.
+#[cfg(target_os = "linux")]
+fn cgroup_path(base: &str, rel: &str, name: &str) -> String {
+    let mut path = std::path::PathBuf::from(base);
+    if !rel.is_empty() {
+        path.push(rel);
+    }
+    path.push(name);
+    path.to_string_lossy().into_owned()
+}
+
+/// Reads one cgroup file from the v2 layout, then the v2 root, then each v1
+/// controller directory. File existence alone decides which layout is live.
+#[cfg(target_os = "linux")]
+fn read_cgroup(
+    v2_rel: Option<&str>,
+    v1_dirs: &[&str],
+    v1_rel: Option<&str>,
+    name: &str,
+) -> Option<String> {
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(rel) = v2_rel {
+        candidates.push(cgroup_path("/sys/fs/cgroup", rel, name));
+    }
+    if v2_rel.is_some_and(|rel| !rel.is_empty()) {
+        candidates.push(cgroup_path("/sys/fs/cgroup", "", name));
+    }
+    if let Some(rel) = v1_rel {
+        for dir in v1_dirs {
+            candidates.push(cgroup_path(dir, rel, name));
+        }
+    }
+    candidates
+        .iter()
+        .find_map(|path| read_trimmed(path.as_str()))
+}
+
+/// Whether the process can actually see a GPU device node.
+#[cfg(target_os = "linux")]
+fn gpu_device_present() -> bool {
+    std::path::Path::new("/dev/nvidia0").exists()
+        || std::fs::read_dir("/dev/dri")
+            .ok()
+            .and_then(|mut entries| entries.next())
+            .is_some()
+}
+
+/// One cgroup-scoped CPU usage sample in microseconds, taken with the clock it
+/// was read at. `None` when no cgroup counter is readable.
+#[cfg(target_os = "linux")]
+fn cgroup_cpu_sample() -> Option<(u64, std::time::Instant)> {
+    let cgroup = read_trimmed("/proc/self/cgroup").unwrap_or_default();
+    let v2_rel = parse_cgroup_v2_path(&cgroup);
+    let v1_rel = parse_cgroup_v1_path(&cgroup, "cpu");
+
+    let microseconds = read_cgroup(v2_rel.as_deref(), &[], None, "cpu.stat")
+        .and_then(|text| parse_cpu_stat_usage(&text))
+        .or_else(|| {
+            read_cgroup(
+                None,
+                &["/sys/fs/cgroup/cpu,cpuacct", "/sys/fs/cgroup/cpuacct"],
+                v1_rel.as_deref(),
+                "cpuacct.usage",
+            )
+            .and_then(|text| parse_cpuacct_usage(&text))
+        })?;
+    Some((microseconds, std::time::Instant::now()))
+}
+
+/// The only I/O collector: reads about sixteen small files, spawns nothing,
+/// and never unwraps. Missing data leaves the field `None`. It also returns the
+/// `Environment` string (already `None` for `Physical`), because `main()` owns
+/// that one row.
+#[cfg(target_os = "linux")]
+fn collect_limits() -> (ResourceLimits, Option<String>) {
+    let mut limits = ResourceLimits::default();
+
+    let cgroup_text = read_trimmed("/proc/self/cgroup");
+    // The ~100 KB mountinfo is lowered once here; the parsers then borrow it
+    // instead of each allocating its own copy.
+    let mountinfo = read_trimmed("/proc/self/mountinfo")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let status = read_trimmed("/proc/self/status").unwrap_or_default();
+    let kernel = read_trimmed("/proc/sys/kernel/osrelease").unwrap_or_default();
+    let proc_version = read_trimmed("/proc/version").unwrap_or_default();
+    let product = read_trimmed("/sys/class/dmi/id/product_name").unwrap_or_default();
+    let vendor = read_trimmed("/sys/class/dmi/id/sys_vendor").unwrap_or_default();
+    let cpuinfo = read_trimmed("/proc/cpuinfo").unwrap_or_default();
+
+    let cgroup = cgroup_text.clone().unwrap_or_default();
+    let v2_rel = parse_cgroup_v2_path(&cgroup);
+    let v1_cpu_rel = parse_cgroup_v1_path(&cgroup, "cpu");
+    let v1_mem_rel = parse_cgroup_v1_path(&cgroup, "memory");
+    let v2 = v2_rel.as_deref();
+
+    const CPU_DIRS: [&str; 2] = ["/sys/fs/cgroup/cpu", "/sys/fs/cgroup/cpu,cpuacct"];
+    const MEM_DIRS: [&str; 1] = ["/sys/fs/cgroup/memory"];
+    const CPUSET_DIRS: [&str; 1] = ["/sys/fs/cgroup/cpuset"];
+
+    let cpu_v2 = read_cgroup(v2, &[], None, "cpu.max").and_then(|text| parse_cpu_max(&text));
+    let cpu_v1 =
+        read_cgroup(None, &CPU_DIRS, v1_cpu_rel.as_deref(), "cpu.cfs_quota_us").and_then(|quota| {
+            let period = read_cgroup(None, &CPU_DIRS, v1_cpu_rel.as_deref(), "cpu.cfs_period_us")
+                .unwrap_or_default();
+            parse_cpu_quota_v1(&quota, &period)
+        });
+    limits.cpu = cpu_v2.or(cpu_v1);
+
+    limits.cpuset = read_cgroup(
+        v2,
+        &CPUSET_DIRS,
+        v1_cpu_rel.as_deref(),
+        "cpuset.cpus.effective",
+    )
+    .or_else(|| read_cgroup(v2, &CPUSET_DIRS, v1_cpu_rel.as_deref(), "cpuset.cpus"))
+    .and_then(|text| parse_cpuset_count(&text));
+
+    limits.mem_limit = read_cgroup(v2, &MEM_DIRS, v1_mem_rel.as_deref(), "memory.max")
+        .and_then(|text| parse_cgroup_limit_bytes(&text))
+        .or_else(|| {
+            read_cgroup(
+                None,
+                &MEM_DIRS,
+                v1_mem_rel.as_deref(),
+                "memory.limit_in_bytes",
+            )
+            .and_then(|text| parse_cgroup_limit_bytes(&text))
+        });
+    limits.mem_used = read_cgroup(v2, &MEM_DIRS, v1_mem_rel.as_deref(), "memory.current")
+        .and_then(|text| parse_u64_field(&text))
+        .or_else(|| {
+            read_cgroup(
+                None,
+                &MEM_DIRS,
+                v1_mem_rel.as_deref(),
+                "memory.usage_in_bytes",
+            )
+            .and_then(|text| parse_u64_field(&text))
+        });
+
+    let swap_v1_limit = read_cgroup(
+        None,
+        &MEM_DIRS,
+        v1_mem_rel.as_deref(),
+        "memory.memsw.limit_in_bytes",
+    )
+    .and_then(|text| parse_cgroup_limit_bytes(&text))
+    .and_then(|total| limits.mem_limit.map(|ram| total.saturating_sub(ram)))
+    // Swap disabled (memsw == memory) leaves a zero, which is "no swap", not a
+    // 0-byte swap device.
+    .filter(|swap| *swap > 0);
+    let swap_v1_used = read_cgroup(
+        None,
+        &MEM_DIRS,
+        v1_mem_rel.as_deref(),
+        "memory.memsw.usage_in_bytes",
+    )
+    .and_then(|text| parse_u64_field(&text))
+    .and_then(|total| limits.mem_used.map(|ram| total.saturating_sub(ram)));
+
+    limits.swap_limit = read_cgroup(v2, &MEM_DIRS, v1_mem_rel.as_deref(), "memory.swap.max")
+        .and_then(|text| parse_cgroup_limit_bytes(&text))
+        .or(swap_v1_limit);
+    limits.swap_used = read_cgroup(v2, &MEM_DIRS, v1_mem_rel.as_deref(), "memory.swap.current")
+        .and_then(|text| parse_u64_field(&text))
+        .or(swap_v1_used);
+
+    limits.uid = parse_proc_uid(&status);
+    limits.no_new_privs = parse_no_new_privs(&status);
+    limits.user = env::var("USER")
+        .ok()
+        .or_else(|| env::var("LOGNAME").ok())
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty());
+
+    let docker_file = std::path::Path::new("/.dockerenv").exists();
+    let podman_file = std::path::Path::new("/run/.containerenv").exists();
+    let kubernetes_env = env::var_os("KUBERNETES_SERVICE_HOST").is_some();
+    let jupyter =
+        env::var_os("JUPYTER_RUNTIME_DIR").is_some() || env::var_os("JPY_PARENT_PID").is_some();
+
+    let wsl = parse_wsl_marker(&kernel).or_else(|| parse_wsl_marker(&proc_version));
+    let runtime = parse_container_runtime(&cgroup, &mountinfo, docker_file, podman_file);
+    let kubernetes = parse_kubernetes_marker(&cgroup, &mountinfo, kubernetes_env);
+    let virt = parse_virt_vendor(&product, &vendor, &cpuinfo);
+
+    limits.container = runtime.is_some() || kubernetes;
+    limits.gpu_accessible = if limits.container {
+        Some(gpu_device_present())
+    } else {
+        None
+    };
+    limits.disk_quota = if limits.container {
+        Some("Unknown".to_string())
+    } else {
+        None
+    };
+
+    let environment = detect_environment(&EnvSignals {
+        wsl,
+        runtime,
+        kubernetes,
+        jupyter,
+        virt,
+        proc_readable: cgroup_text.is_some(),
+    });
+    let environment = if environment == "Physical" {
+        None
+    } else {
+        Some(environment)
+    };
+
+    (limits, environment)
+}
+
 // ── Logo art ────────────────────────────────────────────────────────────────
 //
 // The wordmark is stored as one glyph cell per letter rather than as six
@@ -1729,6 +2552,16 @@ fn print_hardware_info(sys: &System) {
         ("Battery", battery),
     ];
 
+    #[cfg(target_os = "linux")]
+    let entries = {
+        let mut entries = entries;
+        let (_, environment) = collect_limits();
+        if let Some(environment) = environment {
+            entries.insert(3, ("Environment", environment));
+        }
+        entries
+    };
+
     let max_label = entries.iter().map(|(l, _)| l.len()).max().unwrap_or(0);
     let dot_colors = [
         Color::BrightCyan,
@@ -1780,8 +2613,12 @@ fn main() {
     );
     sys.refresh_cpu_specifics(CpuRefreshKind::everything());
     sys.refresh_memory_specifics(MemoryRefreshKind::everything());
+    #[cfg(target_os = "linux")]
+    let cpu_sample_before = cgroup_cpu_sample();
     sleep(Duration::from_millis(200));
     sys.refresh_cpu_specifics(CpuRefreshKind::everything());
+    #[cfg(target_os = "linux")]
+    let cpu_sample_after = cgroup_cpu_sample();
 
     if args.iter().any(|a| a == "--hinfo" || a == "--hard") {
         print_hardware_info(&sys);
@@ -1809,17 +2646,63 @@ fn main() {
     print_logo_banner();
     println!();
 
-    let entries: Vec<(&str, String)> = vec![
-        ("OS", os),
-        ("Host", hostname),
-        ("Model", model),
-        ("Uptime", uptime),
+    #[cfg(target_os = "linux")]
+    let (mut limits, environment) = collect_limits();
+
+    #[cfg(target_os = "linux")]
+    if let (true, Some((start_usec, start_at)), Some((end_usec, end_at))) =
+        (limits.container, cpu_sample_before, cpu_sample_after)
+    {
+        let delta = end_usec.saturating_sub(start_usec);
+        let elapsed = u64::try_from(end_at.saturating_duration_since(start_at).as_micros())
+            .unwrap_or(u64::MAX);
+        limits.cpu_usage = fmt_container_cpu_usage(delta, elapsed, limits.cpu);
+    }
+
+    #[cfg(target_os = "linux")]
+    let cpu_model = sys
+        .cpus()
+        .first()
+        .map(|cpu| fmt_cpu_brand(cpu.brand().trim()))
+        .unwrap_or_else(|| "Unknown".to_string());
+
+    let mut entries: Vec<(&'static str, String)> = vec![("OS", os)];
+
+    #[cfg(target_os = "linux")]
+    if let Some(environment) = environment {
+        entries.push(("Environment", environment));
+    }
+
+    entries.extend([("Host", hostname), ("Model", model), ("Uptime", uptime)]);
+
+    #[cfg(target_os = "linux")]
+    entries.extend(resource_rows(
+        &HostView {
+            cpu: &cpu_info,
+            cpu_model: &cpu_model,
+            cpu_usage: &cpu_usage,
+            gpu: &gpu,
+            gpu_usage: &gpu_usage,
+            ram: &memory,
+            disk: &disk,
+            cores: sys.cpus().len(),
+            total_mem: sys.total_memory(),
+            avail_cores: std::thread::available_parallelism().ok().map(|n| n.get()),
+        },
+        &limits,
+    ));
+
+    #[cfg(not(target_os = "linux"))]
+    entries.extend([
         ("CPU", cpu_info),
         ("CPU Usage", cpu_usage),
         ("GPU", gpu),
         ("GPU Usage", gpu_usage),
         ("Memory", memory),
         ("Disk", disk),
+    ]);
+
+    entries.extend([
         ("Display", display),
         ("Shell", shell),
         ("Terminal", terminal),
@@ -1827,7 +2710,7 @@ fn main() {
         ("Packages", packages),
         ("Battery", battery),
         ("Local IP", ip),
-    ];
+    ]);
 
     let max_label = entries.iter().map(|(l, _)| l.len()).max().unwrap_or(0);
     let dot_colors = [
@@ -2059,5 +2942,620 @@ mod tests {
         assert!(validate_version_tag("v1.1.2", "1.1.2"));
         assert!(validate_version_tag("1.1.2", "1.1.2"));
         assert!(!validate_version_tag("v1.1.2", "1.1.1"));
+    }
+
+    // ── Container & cgroup parsers ──
+
+    #[test]
+    fn test_parse_cgroup_v2_path() {
+        assert_eq!(
+            parse_cgroup_v2_path("0::/docker/3f2b1c\n"),
+            Some("docker/3f2b1c".to_string())
+        );
+        assert_eq!(parse_cgroup_v2_path("0::/\n"), Some(String::new()));
+        assert_eq!(parse_cgroup_v2_path("1:name=systemd:/x\n"), None);
+    }
+
+    #[test]
+    fn test_parse_cgroup_v1_path() {
+        let sample = "12:cpuset:/d\n4:cpu,cpuacct:/docker/3f2b1c\n6:memory:/d\n";
+        assert_eq!(
+            parse_cgroup_v1_path(sample, "cpu"),
+            Some("docker/3f2b1c".to_string())
+        );
+        assert_eq!(parse_cgroup_v1_path(sample, "swap"), None);
+    }
+
+    #[test]
+    fn test_parse_cpu_max_reads_quota_and_period() {
+        assert_eq!(parse_cpu_max("15000 100000"), Some((15_000, 100_000)));
+        assert_eq!(parse_cpu_max("15000 100000\n"), Some((15_000, 100_000)));
+    }
+
+    #[test]
+    fn test_parse_cpu_max_treats_max_as_unlimited() {
+        assert_eq!(parse_cpu_max("max 100000"), None);
+        assert_eq!(parse_cpu_max("15000 0"), None);
+        assert_eq!(parse_cpu_max(""), None);
+        assert_eq!(parse_cpu_max("15000"), None);
+    }
+
+    #[test]
+    fn test_parse_cpu_quota_v1_defaults_period_and_rejects_unlimited() {
+        assert_eq!(parse_cpu_quota_v1("-1", "100000"), None);
+        assert_eq!(parse_cpu_quota_v1("50000", ""), Some((50_000, 100_000)));
+        assert_eq!(parse_cpu_quota_v1("50000", "0"), Some((50_000, 100_000)));
+    }
+
+    #[test]
+    fn test_parse_cpu_stat_usage_reads_usage_usec() {
+        let sample = "usage_usec 1234567\nuser_usec 1000000\nsystem_usec 234567\n";
+        assert_eq!(parse_cpu_stat_usage(sample), Some(1_234_567));
+        assert_eq!(parse_cpu_stat_usage("max 1\n"), None);
+        assert_eq!(parse_cpu_stat_usage(""), None);
+    }
+
+    #[test]
+    fn test_parse_cpuacct_usage_converts_nanoseconds() {
+        assert_eq!(parse_cpuacct_usage("1500000000"), Some(1_500_000));
+        assert_eq!(parse_cpuacct_usage("999\n"), Some(0));
+        assert_eq!(parse_cpuacct_usage("max"), None);
+        assert_eq!(parse_cpuacct_usage(""), None);
+    }
+
+    #[test]
+    fn test_parse_cpuset_count_expands_ranges() {
+        assert_eq!(parse_cpuset_count("0-3,8-9"), Some(6));
+        assert_eq!(parse_cpuset_count("0-3,8"), Some(5));
+        assert_eq!(parse_cpuset_count("0"), Some(1));
+        assert_eq!(parse_cpuset_count("0-0"), Some(1));
+    }
+
+    #[test]
+    fn test_parse_cpuset_count_rejects_garbage() {
+        assert_eq!(parse_cpuset_count(""), None);
+        assert_eq!(parse_cpuset_count("a-b"), None);
+        assert_eq!(parse_cpuset_count("3-1"), None);
+        assert_eq!(parse_cpuset_count("0,,1"), None);
+        assert_eq!(parse_cpuset_count("0-18446744073709551615"), None);
+    }
+
+    #[test]
+    fn test_parse_cgroup_limit_bytes_rejects_max_and_v1_sentinel() {
+        assert_eq!(parse_cgroup_limit_bytes("max"), None);
+        assert_eq!(parse_cgroup_limit_bytes("9223372036854771712"), None);
+        assert_eq!(parse_cgroup_limit_bytes("0"), None);
+        assert_eq!(parse_cgroup_limit_bytes(""), None);
+        assert_eq!(parse_cgroup_limit_bytes("not a number"), None);
+    }
+
+    #[test]
+    fn test_parse_cgroup_limit_bytes_accepts_plain_values() {
+        assert_eq!(parse_cgroup_limit_bytes("536870912"), Some(536_870_912));
+        assert_eq!(parse_cgroup_limit_bytes(" 536870912\n"), Some(536_870_912));
+    }
+
+    #[test]
+    fn test_parse_u64_field_rejects_text() {
+        assert_eq!(parse_u64_field("185069568"), Some(185_069_568));
+        assert_eq!(parse_u64_field("max"), None);
+        assert_eq!(parse_u64_field(""), None);
+    }
+
+    #[test]
+    fn test_parse_proc_uid_reads_real_and_effective() {
+        assert_eq!(
+            parse_proc_uid("Uid:\t1000\t1001\t1000\t1000\n"),
+            Some((1000, 1001))
+        );
+        assert_eq!(parse_proc_uid(""), None);
+        assert_eq!(parse_proc_uid("Gid:\t1000\t1000\n"), None);
+    }
+
+    #[test]
+    fn test_parse_no_new_privs_reads_flag() {
+        assert_eq!(parse_no_new_privs("NoNewPrivs:\t1\n"), Some(true));
+        assert_eq!(parse_no_new_privs("NoNewPrivs:\t0\n"), Some(false));
+        assert_eq!(parse_no_new_privs("\t0"), None);
+        assert_eq!(parse_no_new_privs(""), None);
+    }
+
+    #[test]
+    fn test_parse_wsl_marker_distinguishes_v1_and_v2() {
+        assert_eq!(
+            parse_wsl_marker("5.15.153.1-microsoft-standard-WSL2"),
+            Some("WSL2")
+        );
+        assert_eq!(parse_wsl_marker("4.4.0-19041-Microsoft"), Some("WSL"));
+        assert_eq!(parse_wsl_marker("6.8.0"), None);
+    }
+
+    #[test]
+    fn test_parse_virt_vendor_names_hypervisor_and_cloud() {
+        assert_eq!(parse_virt_vendor("KVM", "", ""), Some("KVM"));
+        assert_eq!(
+            parse_virt_vendor("VirtualBox", "innotek", ""),
+            Some("VirtualBox")
+        );
+        assert_eq!(
+            parse_virt_vendor("", "Amazon EC2", " hypervisor"),
+            Some("Amazon EC2")
+        );
+        assert_eq!(
+            parse_virt_vendor(
+                "Virtual Machine",
+                "Microsoft Corporation",
+                "flags\t\t: fpu vme hypervisor"
+            ),
+            Some("Hyper-V")
+        );
+        assert_eq!(
+            parse_virt_vendor("", "", "flags\t\t: fpu vme hypervisor"),
+            Some("Hypervisor")
+        );
+        assert_eq!(parse_virt_vendor("Precision 5570", "Dell Inc.", ""), None);
+    }
+
+    #[test]
+    fn test_parse_virt_vendor_microsoft_guests_and_surfaces() {
+        // arm64 Azure/Hyper-V guests: product_name/vendor pair, no cpuinfo flag.
+        assert_eq!(
+            parse_virt_vendor("Virtual Machine", "Microsoft Corporation", ""),
+            Some("Hyper-V")
+        );
+        // A bare-metal Surface reports the same vendor but a real product name.
+        assert_eq!(
+            parse_virt_vendor("Surface Laptop", "Microsoft Corporation", ""),
+            None
+        );
+        // x86 guests also carry the cpuid flag.
+        assert_eq!(
+            parse_virt_vendor(
+                "Virtual Machine",
+                "Microsoft Corporation",
+                "flags\t\t: fpu vme hypervisor"
+            ),
+            Some("Hyper-V")
+        );
+        assert_eq!(
+            parse_virt_vendor("", "Microsoft Corporation", "flags\t\t: fpu vme hypervisor"),
+            Some("Hyper-V")
+        );
+        // Unknown vendor plus the flag is a generic hypervisor.
+        assert_eq!(
+            parse_virt_vendor("", "", "flags\t\t: fpu vme hypervisor"),
+            Some("Hypervisor")
+        );
+    }
+
+    #[test]
+    fn test_detect_environment_labels_cloud_and_hypervisors() {
+        let cloud = EnvSignals {
+            virt: Some("Amazon EC2"),
+            proc_readable: true,
+            ..EnvSignals::default()
+        };
+        assert_eq!(detect_environment(&cloud), "VPS (Amazon EC2)");
+
+        for vendor in ["Google Compute Engine", "DigitalOcean", "Microsoft Azure"] {
+            let signals = EnvSignals {
+                virt: Some(vendor),
+                proc_readable: true,
+                ..EnvSignals::default()
+            };
+            assert_eq!(
+                detect_environment(&signals),
+                format!("VPS ({vendor})"),
+                "{vendor}"
+            );
+        }
+
+        let hypervisor = EnvSignals {
+            virt: Some("Hypervisor"),
+            proc_readable: true,
+            ..EnvSignals::default()
+        };
+        assert_eq!(
+            detect_environment(&hypervisor),
+            "Virtual Machine (Hypervisor)"
+        );
+    }
+
+    #[test]
+    fn test_parse_container_runtime_detects_docker_podman_lxc() {
+        assert_eq!(parse_container_runtime("", "", true, false), Some("Docker"));
+        assert_eq!(
+            parse_container_runtime("4:cpu:/libpod-abc", "", false, false),
+            Some("Podman")
+        );
+        assert_eq!(
+            parse_container_runtime("", "/var/lib/lxc/demo cgroup cgroup2 rw", false, false),
+            Some("LXC/LXD")
+        );
+        assert_eq!(
+            parse_container_runtime("4:cpu:/user.slice", "/ ext4 rw", false, false),
+            None
+        );
+    }
+
+    #[test]
+    fn test_parse_kubernetes_marker_uses_cgroup_and_env() {
+        assert!(parse_kubernetes_marker(
+            "0::/kubepods/burstable/pod1",
+            "",
+            false
+        ));
+        assert!(parse_kubernetes_marker("", "", true));
+        assert!(!parse_kubernetes_marker("4:cpu:/docker/abc", "", false));
+    }
+
+    #[test]
+    fn test_detect_environment_combines_runtime_and_orchestrator() {
+        let signals = EnvSignals {
+            runtime: Some("Docker"),
+            kubernetes: true,
+            proc_readable: true,
+            ..EnvSignals::default()
+        };
+        assert_eq!(detect_environment(&signals), "Docker / Kubernetes");
+    }
+
+    #[test]
+    fn test_detect_environment_reports_physical_without_markers() {
+        let signals = EnvSignals {
+            proc_readable: true,
+            ..EnvSignals::default()
+        };
+        assert_eq!(detect_environment(&signals), "Physical");
+
+        let unreadable = EnvSignals::default();
+        assert_eq!(detect_environment(&unreadable), "Unknown");
+    }
+
+    #[test]
+    fn test_detect_environment_prefers_wsl() {
+        let wsl_only = EnvSignals {
+            wsl: Some("WSL2"),
+            virt: Some("KVM"),
+            proc_readable: true,
+            ..EnvSignals::default()
+        };
+        assert_eq!(detect_environment(&wsl_only), "WSL2");
+
+        let wsl_container = EnvSignals {
+            wsl: Some("WSL2"),
+            runtime: Some("Docker"),
+            proc_readable: true,
+            ..EnvSignals::default()
+        };
+        assert_eq!(detect_environment(&wsl_container), "WSL2 / Docker");
+    }
+
+    #[test]
+    fn test_detect_environment_appends_jupyter() {
+        let signals = EnvSignals {
+            runtime: Some("Docker"),
+            jupyter: true,
+            proc_readable: true,
+            ..EnvSignals::default()
+        };
+        assert_eq!(detect_environment(&signals), "Docker / Jupyter");
+    }
+
+    #[test]
+    fn test_parse_kubernetes_marker_is_case_insensitive() {
+        assert!(parse_kubernetes_marker("0::/KUBEPODS/x", "", false));
+        assert!(parse_container_runtime("4:cpu:/Docker/abc", "", false, false).is_some());
+    }
+
+    // ── Container row formatting ──
+
+    #[test]
+    fn test_fmt_bytes_short_uses_binary_units() {
+        assert_eq!(fmt_bytes_short(536_870_912), "512 MiB");
+        assert_eq!(fmt_bytes_short(185_069_568), "176.5 MiB");
+        assert_eq!(fmt_bytes_short(0), "0 B");
+        assert_eq!(fmt_bytes_short(1023), "1023 B");
+        assert_eq!(fmt_bytes_short(1_073_741_824), "1 GiB");
+    }
+
+    #[test]
+    fn test_fmt_mem_usage_matches_container_fixture() {
+        assert_eq!(
+            fmt_mem_usage(185_069_568, 536_870_912),
+            "176.5 MiB / 512 MiB (34.5%)"
+        );
+    }
+
+    #[test]
+    fn test_fmt_mem_usage_handles_zero_limit() {
+        assert_eq!(fmt_mem_usage(185_069_568, 0), "176.5 MiB / 0 B");
+        assert_eq!(fmt_mem_usage(0, 0), "0 B / 0 B");
+    }
+
+    #[test]
+    fn test_fmt_cpu_limit_matches_container_fixture() {
+        assert_eq!(
+            fmt_cpu_limit(Some((15_000, 100_000)), None).as_deref(),
+            Some("0.15 vCPU")
+        );
+    }
+
+    #[test]
+    fn test_fmt_cpu_limit_handles_whole_and_half_cores() {
+        assert_eq!(
+            fmt_cpu_limit(Some((200_000, 100_000)), None).as_deref(),
+            Some("2 vCPU")
+        );
+        assert_eq!(
+            fmt_cpu_limit(Some((150_000, 100_000)), None).as_deref(),
+            Some("1.5 vCPU")
+        );
+        assert_eq!(
+            fmt_cpu_limit(None, Some(2)).as_deref(),
+            Some("2 cores (cpuset)")
+        );
+        assert_eq!(
+            fmt_cpu_limit(Some((800_000, 100_000)), Some(2)).as_deref(),
+            Some("2 vCPU (2 cores)")
+        );
+        assert_eq!(fmt_cpu_limit(None, None), None);
+    }
+
+    #[test]
+    fn test_fmt_container_cpu_usage_reports_share_of_quota() {
+        // 15 ms of CPU over 200 ms = 0.075 cores, half of a 0.15 vCPU quota.
+        assert_eq!(
+            fmt_container_cpu_usage(15_000, 200_000, Some((15_000, 100_000))).as_deref(),
+            Some("50.0% of 0.15 vCPU")
+        );
+    }
+
+    #[test]
+    fn test_fmt_container_cpu_usage_falls_back_to_one_core() {
+        assert_eq!(
+            fmt_container_cpu_usage(15_000, 200_000, None).as_deref(),
+            Some("7.5% of a core")
+        );
+    }
+
+    #[test]
+    fn test_fmt_container_cpu_usage_rejects_zero_elapsed() {
+        assert_eq!(fmt_container_cpu_usage(15_000, 0, None), None);
+        assert_eq!(
+            fmt_container_cpu_usage(15_000, 0, Some((15_000, 100_000))),
+            None
+        );
+    }
+
+    fn host_view() -> HostView<'static> {
+        HostView {
+            cpu: "Example CPU (8 cores) @ 3.00 GHz",
+            cpu_model: "Example CPU",
+            cpu_usage: "12.5%",
+            gpu: "Example GPU",
+            gpu_usage: "N/A",
+            ram: "8.0 GiB / 32.0 GiB (25%)",
+            disk: "100.0 GiB / 500.0 GiB (20%)",
+            cores: 8,
+            total_mem: 34_359_738_368,
+            avail_cores: None,
+        }
+    }
+
+    fn labels(rows: &[(&'static str, String)]) -> Vec<&'static str> {
+        rows.iter().map(|(label, _)| *label).collect()
+    }
+
+    fn value(rows: &[(&'static str, String)], name: &str) -> Option<String> {
+        rows.iter()
+            .find(|(label, _)| *label == name)
+            .map(|(_, value)| value.clone())
+    }
+
+    #[test]
+    fn test_cpu_limits_are_overflow_safe() {
+        // `period == u64::MAX` used to overflow `cores * period` in a debug
+        // build. It must plan a finite limit instead of panicking.
+        let limits = ResourceLimits {
+            cpu: Some((1, u64::MAX)),
+            ..ResourceLimits::default()
+        };
+        let rows = resource_rows(&host_view(), &limits);
+        assert_eq!(value(&rows, "Host CPU").as_deref(), Some("8 vCPU"));
+        assert_eq!(value(&rows, "CPU Limit").as_deref(), Some("0 vCPU"));
+
+        // A huge quota against a 1 us period must not panic either.
+        assert!(fmt_cpu_limit(Some((u64::MAX, 1)), None).is_some());
+        assert!(fmt_cpu_limit(Some((u64::MAX, u64::MAX)), None).is_some());
+    }
+
+    #[test]
+    fn test_resource_rows_keep_default_output_when_unlimited() {
+        let rows = resource_rows(&host_view(), &ResourceLimits::default());
+        assert_eq!(
+            labels(&rows),
+            vec!["CPU", "CPU Usage", "GPU", "GPU Usage", "Memory", "Disk"]
+        );
+    }
+
+    #[test]
+    fn test_resource_rows_report_container_limits() {
+        let limits = ResourceLimits {
+            container: true,
+            cpu: Some((15_000, 100_000)),
+            cpu_usage: Some("50.0% of 0.15 vCPU".to_string()),
+            mem_limit: Some(536_870_912),
+            mem_used: Some(185_069_568),
+            uid: Some((1000, 1000)),
+            user: Some("jovyan".to_string()),
+            no_new_privs: Some(true),
+            gpu_accessible: Some(false),
+            disk_quota: Some("Unknown".to_string()),
+            ..ResourceLimits::default()
+        };
+        let rows = resource_rows(&host_view(), &limits);
+
+        assert_eq!(
+            labels(&rows),
+            vec![
+                "CPU",
+                "Host CPU",
+                "CPU Limit",
+                "CPU Usage",
+                "GPU",
+                "GPU Usage",
+                "Host RAM",
+                "RAM Limit",
+                "RAM Usage",
+                "Disk",
+                "Disk Quota",
+                "User",
+                "Privileges",
+            ]
+        );
+        assert_eq!(value(&rows, "CPU").as_deref(), Some("Example CPU"));
+        assert_eq!(value(&rows, "Host CPU").as_deref(), Some("8 vCPU"));
+        assert_eq!(value(&rows, "CPU Limit").as_deref(), Some("0.15 vCPU"));
+        assert_eq!(
+            value(&rows, "CPU Usage").as_deref(),
+            Some("50.0% of 0.15 vCPU")
+        );
+        assert_eq!(value(&rows, "Host RAM").as_deref(), Some("32 GiB"));
+        assert_eq!(
+            value(&rows, "RAM Limit").as_deref(),
+            Some("512 MiB (335.5 MiB free)")
+        );
+        assert_eq!(
+            value(&rows, "RAM Usage").as_deref(),
+            Some("176.5 MiB / 512 MiB (34.5%)")
+        );
+        assert_eq!(
+            value(&rows, "GPU").as_deref(),
+            Some("Example GPU (no device access)")
+        );
+        assert_eq!(
+            value(&rows, "Privileges").as_deref(),
+            Some("Restricted (NoNewPrivs)")
+        );
+        assert_eq!(value(&rows, "User").as_deref(), Some("jovyan (UID 1000)"));
+        assert!(value(&rows, "Environment").is_none());
+        assert!(value(&rows, "Memory").is_none());
+    }
+
+    #[test]
+    fn test_resource_rows_omit_duplicate_limit_when_equal_to_host() {
+        let limits = ResourceLimits {
+            cpu: Some((800_000, 100_000)),
+            cpuset: Some(8),
+            mem_limit: Some(34_359_738_368),
+            mem_used: Some(1_073_741_824),
+            uid: Some((1000, 1000)),
+            ..ResourceLimits::default()
+        };
+        let rows = resource_rows(&host_view(), &limits);
+        assert_eq!(
+            labels(&rows),
+            vec!["CPU", "CPU Usage", "GPU", "GPU Usage", "Memory", "Disk"]
+        );
+        assert!(value(&rows, "Host CPU").is_none());
+        assert!(value(&rows, "Host RAM").is_none());
+    }
+
+    #[test]
+    fn test_resource_rows_render_bounded_swap() {
+        let limits = ResourceLimits {
+            swap_limit: Some(1_073_741_824),
+            swap_used: Some(268_435_456),
+            ..ResourceLimits::default()
+        };
+        let rows = resource_rows(&host_view(), &limits);
+        assert_eq!(
+            value(&rows, "Swap").as_deref(),
+            Some("256 MiB / 1 GiB (25.0%)")
+        );
+        assert_eq!(
+            labels(&rows),
+            vec![
+                "CPU",
+                "CPU Usage",
+                "GPU",
+                "GPU Usage",
+                "Memory",
+                "Swap",
+                "Disk"
+            ]
+        );
+    }
+
+    #[test]
+    fn test_resource_rows_omit_zero_swap_limit() {
+        for used in [Some(0), Some(1_048_576)] {
+            let limits = ResourceLimits {
+                swap_limit: Some(0),
+                swap_used: used,
+                ..ResourceLimits::default()
+            };
+            let rows = resource_rows(&host_view(), &limits);
+            assert!(
+                value(&rows, "Swap").is_none(),
+                "swap_used={used:?} must not print a row"
+            );
+        }
+    }
+
+    #[test]
+    fn test_user_row_reports_effective_uid() {
+        let limits = ResourceLimits {
+            uid: Some((1000, 0)),
+            user: Some("jovyan".to_string()),
+            ..ResourceLimits::default()
+        };
+        assert_eq!(
+            user_row(&limits).as_deref(),
+            Some("jovyan (UID 1000), EUID 0")
+        );
+    }
+
+    #[test]
+    fn test_resource_rows_add_privileges_only_when_meaningful() {
+        let limited = ResourceLimits {
+            cpu: Some((15_000, 100_000)),
+            cpuset: Some(2),
+            uid: Some((1000, 1000)),
+            ..ResourceLimits::default()
+        };
+        let rows = resource_rows(&host_view(), &limited);
+        assert!(value(&rows, "User").is_none());
+        assert!(value(&rows, "Privileges").is_none());
+
+        let root = ResourceLimits {
+            uid: Some((0, 0)),
+            ..ResourceLimits::default()
+        };
+        let rows = resource_rows(&host_view(), &root);
+        assert_eq!(value(&rows, "Privileges").as_deref(), Some("root"));
+    }
+
+    #[test]
+    fn test_resource_rows_note_cpu_availability_on_host_row() {
+        let limits = ResourceLimits {
+            cpu: Some((15_000, 100_000)),
+            ..ResourceLimits::default()
+        };
+        let mut host = host_view();
+        host.avail_cores = Some(2);
+        let rows = resource_rows(&host, &limits);
+        assert_eq!(
+            value(&rows, "Host CPU").as_deref(),
+            Some("8 vCPU [2 of 8 CPUs available]")
+        );
+        assert_eq!(value(&rows, "CPU").as_deref(), Some("Example CPU"));
+
+        // `available_parallelism` cannot exceed the host count, but a bogus
+        // number must never print `[16 of 8 CPUs available]`.
+        host.avail_cores = Some(16);
+        let rows = resource_rows(&host, &limits);
+        assert_eq!(value(&rows, "Host CPU").as_deref(), Some("8 vCPU"));
     }
 }

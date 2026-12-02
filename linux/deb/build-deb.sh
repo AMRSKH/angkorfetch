@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="1.2.1"
+VERSION="1.2.2"
 BIN="angkorfetch"
 ARCH="amd64"
 DEB_DIR="deb-pkg"

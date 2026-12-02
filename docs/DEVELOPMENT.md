@@ -129,11 +129,28 @@ AngkorFetch reads native OS APIs directly rather than querying external shells o
    - Query `/sys/block/` for physical disks and NVMe/SATA models.
    - Display resolution queried via `xrandr` (X11), then `wlr-randr` (Wayland), then the kernel DRM mode list in `/sys/class/drm`.
    - Packages queried across native package managers (`dpkg`, `rpm`, `pacman`, `apk`, `flatpak`, `snap`).
+   - Environment and cgroup limits:
+     - `/proc/self/cgroup` for the cgroup path of the current process.
+     - `/sys/fs/cgroup` for cgroup v2 (`cpu.max`, `cpuset.cpus.effective`, `memory.max`, `memory.current`, `memory.swap.max`, `cpu.stat`) and cgroup v1 (`cpu.cfs_quota_us` + `cpu.cfs_period_us`, `cpuset.cpus`, `memory.limit_in_bytes`, `memory.usage_in_bytes`, `memory.memsw.limit_in_bytes` + `memory.memsw.usage_in_bytes`, `cpuacct.usage`).
+     - `/proc/self/status` for `Uid` (real and effective UID) and `NoNewPrivs`.
+     - `/proc/sys/kernel/osrelease` + `/proc/version` for WSL/WSL2, and `/proc/cpuinfo` for the `hypervisor` flag (the CPU model row comes from `sysinfo`), with `/sys/class/dmi/id/sys_vendor` and `product_name` for VM/VPS detection.
+     - `/proc/self/mountinfo` for container and Kubernetes markers.
+     - `/dev/dri` and `/dev/nvidia0` to tell a host GPU from a GPU the environment can actually reach.
+     - Marker files `/.dockerenv` and `/run/.containerenv`; marker variables `KUBERNETES_SERVICE_HOST`, `JUPYTER_RUNTIME_DIR`, and `JPY_PARENT_PID`, plus `USER`/`LOGNAME` for the `User` row when available.
 
 3. **macOS**:
    - Query sysctl (`hw.model`, `machdep.cpu.brand_string`).
    - Query `system_profiler` for graphics display, memory topology, and hardware IDs.
    - Query `pmset` and `ioreg` for battery cycles, power status, and Wi-Fi interface.
+
+### Environment and Resource Limits (Linux)
+
+Environment detection and resource limits are Linux-only and `cfg`-gated, so the Windows and macOS code paths print exactly what they printed before.
+
+- **I/O stays in two small readers.** `collect_limits()` is the one collector for detection and limits, reading the files listed above with `std::fs`; `cgroup_cpu_sample()` is the single reader behind the two `cpu.stat`/`cpuacct.usage` samples taken around the existing 200 ms window in `main()`. Neither adds a subprocess or a crate, and `nvidia-smi` remains the only optional probe it already was.
+- **Parsers are pure.** Every format is handled by a `parse_*` helper that takes a `&str` or a slice of values and returns an `Option`, so every `parse_*` parser and formatter is unit-tested on every host; the Linux file I/O itself is not executed by the test suite on Windows.
+- **One row planner.** `resource_rows()` decides the `Host`/`Limit` rows and emits a limit row only when the limit is finite and smaller than the host value, so a physical machine or a full VPS never shows duplicate Host/Limit pairs.
+- **Best-effort, no panics.** A missing, unreadable, or malformed file (or an unknown vendor string) leaves the field empty, which drops the row or reports `Unknown`; nothing aborts the run.
 
 ## Core Design Principles
 

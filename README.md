@@ -12,6 +12,7 @@
 
 * **Instant & lightweight**: Written in pure Rust with only three dependencies (`sysinfo`, `colored`, `terminal_size`). No Python, Node, or shell framework required.
 * **Direct OS query**: Reads actual system metrics from Windows Registry & CIM/WMI, Linux `/sys` & DMI, and macOS `sysctl` & `system_profiler`.
+* **Environment-aware on Linux**: Distinguishes host hardware from the limits the current environment really has — Docker, Podman, Kubernetes, LXC/LXD, WSL/WSL2, VMs and VPSes, or Jupyter — using cgroup v1/v2 CPU quotas, CPU affinity, memory limits, and privilege markers. Detection is best-effort: the `Environment` row is omitted when nothing is detected (a physical host), `Unknown` is printed when the process cgroup information cannot be read at all, and limits that cannot be read drop their row or print `Unknown`.
 * **Graceful degradation**: Missing or restricted fields report `Unknown` or `N/A` cleanly without crashing or aborting the run.
 * **Terminal-adaptive design**: Picks a full, compact, or no logo to fit the terminal width, and a 24-bit truecolor or 16-color gradient depending on the terminal.
 
@@ -91,7 +92,7 @@ Default system summary:
  ╚═╝  ╚═╝ ╚═╝  ╚═══╝  ╚═════╝  ╚═╝  ╚═╝  ╚═════╝  ╚═╝  ╚═╝
 
 ╔═══════════════════════════════════════════════════════════════════════╗
-║ AngkorFetch v1.2.1  •  Fast Cross-Platform System Fetch  •  by AMSDev ║
+║ AngkorFetch v1.2.2  •  Fast Cross-Platform System Fetch  •  by AMSDev ║
 ╚═══════════════════════════════════════════════════════════════════════╝
 
  ● OS         ❯ Windows 11 Pro - 25H2 [x86_64]
@@ -131,6 +132,33 @@ Detailed hardware output (`angkorfetch --hinfo`, logo omitted):
  ● WiFi         ❯ MyNetwork (83%)
  ● Battery      ❯ 63% [Discharging]
 ```
+
+Simulated container example (Linux, Docker / Kubernetes). Row names and the resource values are the unit-test fixtures; the OS, host, model, CPU/GPU names, and uptime lines are illustrative, and the non-resource rows (`Display`, `DE`, `Packages`, `Battery`, `Local IP`) are omitted for brevity:
+
+```text
+ ● OS           ❯ Debian GNU/Linux 12 (bookworm) [x86_64]
+ ● Environment  ❯ Docker / Kubernetes
+ ● Host         ❯ srv-example
+ ● Model        ❯ m6a.2xlarge
+ ● Uptime       ❯ 2d 4h 11m
+ ● CPU          ❯ AMD EPYC 7R13
+ ● Host CPU     ❯ 8 vCPU
+ ● CPU Limit    ❯ 0.15 vCPU
+ ● CPU Usage    ❯ 50.0% of 0.15 vCPU
+ ● GPU          ❯ NVIDIA A10G (no device access)
+ ● GPU Usage    ❯ N/A
+ ● Host RAM     ❯ 32 GiB
+ ● RAM Limit    ❯ 512 MiB (335.5 MiB free)
+ ● RAM Usage    ❯ 176.5 MiB / 512 MiB (34.5%)
+ ● Disk         ❯ 100.0 GiB / 500.0 GiB (20%)
+ ● Disk Quota   ❯ Unknown
+ ● User         ❯ jovyan (UID 1000)
+ ● Privileges   ❯ Restricted (NoNewPrivs)
+ ● Shell        ❯ bash
+ ● Terminal     ❯ xterm-256color
+```
+
+Windows and macOS output is unchanged. `Environment` is Linux-only and appears only when something other than a bare physical host is detected (a physical machine prints no `Environment` row), and the Host/Limit split (`Host CPU`, `CPU Limit`, `Host RAM`, `RAM Limit`, `RAM Usage`) appears only when that limit is finite and smaller than what the host reports, so a physical machine or a full VPS keeps its existing rows with no duplicate Host/Limit pairs.
 
 ---
 
