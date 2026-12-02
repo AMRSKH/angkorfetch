@@ -1,7 +1,7 @@
 Author: AI Agent (OpenCode)
 Date: 2026-12-02
 Task: TASK-015
-Status: In Review
+Status: Completed
 
 # TASK-015: Use N/A Everywhere, Detect Linux GPUs Without lspci, and Hide Unmeasurable Disk Quota
 
@@ -229,8 +229,8 @@ pod rerun remains for the maintainer. No commit was created.
 
 ## Git Commit
 
-- Commit Message:
-- Commit Hash:
+- Commit Message: `fix(cli): improve GPU detection and missing resource labels [TASK-015]`
+- Commit Hash: `598b8a5`
 
 ## Final Report
 
