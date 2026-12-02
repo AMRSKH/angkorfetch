@@ -182,7 +182,7 @@ fn parse_disk_support_from_strings(model: &str, bus: &str) -> String {
     } else if upper.contains("HDD") {
         "HDD".to_string()
     } else {
-        "Unknown".to_string()
+        "N/A".to_string()
     }
 }
 
@@ -199,7 +199,7 @@ fn parse_ports(usb: u32, video: u32, audio: u32) -> String {
         parts.push(format!("Audio x{}", audio));
     }
     if parts.is_empty() {
-        "Unknown".to_string()
+        "N/A".to_string()
     } else {
         parts.join(", ")
     }
@@ -277,12 +277,12 @@ impl WindowsHwData {
                                 "24" => "DDR3".to_string(),
                                 "26" => "DDR4".to_string(),
                                 "34" => "DDR5".to_string(),
-                                other => format!("Unknown ({})", other),
+                                other => format!("N/A ({})", other),
                             });
                         }
                         "RamSpeed" => data.ram_speed = val.parse().ok(),
                         "RamVendor" => {
-                            if val != "Unknown" {
+                            if val != "N/A" && !val.eq_ignore_ascii_case("Unknown") {
                                 data.ram_vendor = Some(val.to_string());
                             }
                         }
@@ -335,12 +335,12 @@ fn get_arch() -> String {
             .replace("AMD64", "x86_64")
             .replace("ARM64", "aarch64")
     } else {
-        run_stdout("uname", &["-m"]).unwrap_or_else(|| "Unknown".to_string())
+        run_stdout("uname", &["-m"]).unwrap_or_else(|| "N/A".to_string())
     }
 }
 
 fn get_os_name(arch: &str) -> String {
-    let os = System::long_os_version().unwrap_or_else(|| "Unknown".to_string());
+    let os = System::long_os_version().unwrap_or_else(|| "N/A".to_string());
     if cfg!(target_os = "windows") {
         let build = reg_val(
             r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion",
@@ -361,7 +361,7 @@ fn get_host() -> String {
     System::host_name()
         .or_else(|| env::var("COMPUTERNAME").ok())
         .or_else(|| env::var("HOSTNAME").ok())
-        .unwrap_or_else(|| "Unknown".to_string())
+        .unwrap_or_else(|| "N/A".to_string())
 }
 
 fn get_model() -> String {
@@ -396,18 +396,18 @@ fn get_model() -> String {
 fn get_serial() -> String {
     if cfg!(target_os = "windows") {
         run_powershell("(Get-CimInstance Win32_BIOS).SerialNumber")
-            .unwrap_or_else(|| "Unknown".to_string())
+            .unwrap_or_else(|| "N/A".to_string())
     } else if cfg!(target_os = "linux") {
         std::fs::read_to_string("/sys/class/dmi/id/product_serial")
             .ok()
             .map(|s| s.trim().to_string())
-            .unwrap_or_else(|| "Unknown".to_string())
+            .unwrap_or_else(|| "N/A".to_string())
     } else if cfg!(target_os = "macos") {
         run_stdout("sh", &["-c", "system_profiler SPHardwareDataType 2>/dev/null | grep 'Serial Number' | head -1 | cut -d: -f2"])
             .map(|s| s.trim().to_string())
-            .unwrap_or_else(|| "Unknown".to_string())
+            .unwrap_or_else(|| "N/A".to_string())
     } else {
-        "Unknown".to_string()
+        "N/A".to_string()
     }
 }
 
@@ -418,7 +418,7 @@ fn get_motherboard() -> String {
         let prod = reg_val(key, "BaseBoardProduct").unwrap_or_default();
         let combined = format!("{} {}", manu, prod).trim().to_string();
         if combined.is_empty() {
-            "Unknown".to_string()
+            "N/A".to_string()
         } else {
             combined
         }
@@ -433,7 +433,7 @@ fn get_motherboard() -> String {
             .unwrap_or_default();
         let combined = format!("{} {}", vendor, name).trim().to_string();
         if combined.is_empty() {
-            "Unknown".to_string()
+            "N/A".to_string()
         } else {
             combined
         }
@@ -442,7 +442,7 @@ fn get_motherboard() -> String {
             .map(|m| format!("Apple {}", m))
             .unwrap_or_else(|| "Apple".to_string())
     } else {
-        "Unknown".to_string()
+        "N/A".to_string()
     }
 }
 
@@ -453,7 +453,7 @@ fn get_bios() -> String {
         let version = reg_val(key, "BIOSVersion").unwrap_or_default();
         let combined = format!("{} {}", vendor, version).trim().to_string();
         if combined.is_empty() {
-            "Unknown".to_string()
+            "N/A".to_string()
         } else {
             combined
         }
@@ -468,12 +468,12 @@ fn get_bios() -> String {
             .unwrap_or_default();
         let combined = format!("{} {}", vendor, version).trim().to_string();
         if combined.is_empty() {
-            "Unknown".to_string()
+            "N/A".to_string()
         } else {
             combined
         }
     } else {
-        "Unknown".to_string()
+        "N/A".to_string()
     }
 }
 
@@ -504,13 +504,108 @@ fn fmt_cpu_brand(model: &str) -> String {
 fn get_cpu_info(sys: &System) -> String {
     let cpus = sys.cpus();
     if cpus.is_empty() {
-        return "Unknown".to_string();
+        return "N/A".to_string();
     }
     let model = fmt_cpu_brand(cpus[0].brand().trim());
     let freq = cpus[0].frequency() as f64 / 1000.0;
     format!("{} ({} cores) @ {:.2} GHz", model, cpus.len(), freq)
 }
 
+/// True for PCI display controllers: base class `0x03` covers VGA (`0x0300`), 3D (`0x0302`),
+/// and other display adapters (`0x0380`).
+#[cfg(any(target_os = "linux", test))]
+fn parse_pci_gpu_class(class: &str) -> Option<bool> {
+    let hex = class.trim().strip_prefix("0x")?;
+    if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(hex, 16)
+        .ok()
+        .map(|value| value >> 16 == 0x03)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn pci_gpu_vendor_name(vendor_id: &str) -> &'static str {
+    match vendor_id
+        .trim()
+        .trim_start_matches("0x")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "10de" => "NVIDIA",
+        "1002" => "AMD",
+        "8086" => "Intel",
+        "1af4" => "Virtio GPU",
+        "15ad" => "VMware",
+        "1234" => "QEMU",
+        _ => "PCI GPU",
+    }
+}
+
+/// Report `None` only when all visible PCI devices could be checked.
+#[cfg(any(target_os = "linux", test))]
+fn scan_pci_gpu(directory: &std::path::Path) -> &'static str {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return "N/A";
+    };
+    let mut no_adapter = "None";
+    for entry in entries {
+        let Ok(entry) = entry else {
+            no_adapter = "N/A";
+            continue;
+        };
+        let path = entry.path();
+        let class = std::fs::read_to_string(path.join("class"))
+            .ok()
+            .and_then(|class| parse_pci_gpu_class(&class));
+        match class {
+            Some(true) => {
+                let vendor = std::fs::read_to_string(path.join("vendor")).unwrap_or_default();
+                return pci_gpu_vendor_name(&vendor);
+            }
+            Some(false) => {}
+            None => no_adapter = "N/A",
+        }
+    }
+    no_adapter
+}
+
+fn gpu_adapter_name(name: &str) -> Option<&str> {
+    let name = name.trim();
+    if name.is_empty()
+        || ["Unknown", "N/A", "None"]
+            .iter()
+            .any(|placeholder| name.eq_ignore_ascii_case(placeholder))
+    {
+        return None;
+    }
+    Some(name)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_lspci_gpu(output: &str) -> Option<&str> {
+    output.lines().find_map(|line| {
+        let (_, description) = line.trim_start().split_once(char::is_whitespace)?;
+        let (class, name) = description.trim_start().split_once(':')?;
+        match class {
+            "VGA compatible controller" | "3D controller" | "Display controller" => {
+                gpu_adapter_name(name)
+            }
+            _ => None,
+        }
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn get_gpu() -> String {
+    run_stdout("lspci", &[])
+        .as_deref()
+        .and_then(parse_lspci_gpu)
+        .unwrap_or_else(|| scan_pci_gpu(std::path::Path::new("/sys/bus/pci/devices")))
+        .to_string()
+}
+
+#[cfg(not(target_os = "linux"))]
 fn get_gpu() -> String {
     if cfg!(target_os = "windows") {
         // Enumerate all subkeys of the display class (0000, 0001, ...)
@@ -522,26 +617,22 @@ fn get_gpu() -> String {
                 .lines()
                 .filter(|l| l.starts_with("HKEY_"))
                 .filter_map(|subkey| reg_val(subkey.trim(), "DriverDesc"))
+                .filter(|name| gpu_adapter_name(name).is_some())
                 .collect();
             gpu_names.dedup();
             if !gpu_names.is_empty() {
                 return gpu_names.join(" / ");
             }
         }
-        "Unknown".to_string()
-    } else if cfg!(target_os = "linux") {
-        run_stdout(
-            "sh",
-            &["-c", "lspci | grep -i 'vga\\|3d' | head -1 | cut -d: -f3-"],
-        )
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|| "Unknown".to_string())
+        "N/A".to_string()
     } else if cfg!(target_os = "macos") {
         run_stdout("sh", &["-c", "system_profiler SPDisplaysDataType 2>/dev/null | grep 'Chipset Model' | head -1 | cut -d: -f2"])
-            .map(|s| s.trim().to_string())
-            .unwrap_or_else(|| "Unknown".to_string())
+            .as_deref()
+            .and_then(gpu_adapter_name)
+            .unwrap_or("N/A")
+            .to_string()
     } else {
-        "Unknown".to_string()
+        "N/A".to_string()
     }
 }
 
@@ -594,8 +685,8 @@ fn get_memory(sys: &System) -> String {
 
 fn get_ram_type() -> String {
     if cfg!(target_os = "windows") {
-        run_powershell("$t=(Get-CimInstance Win32_PhysicalMemory | Select-Object -First 1).SMBIOSMemoryType; switch($t){20{'DDR'}21{'DDR2'}24{'DDR3'}26{'DDR4'}34{'DDR5'}default{\"Unknown ($t)\"}}")
-            .unwrap_or_else(|| "Unknown".to_string())
+        run_powershell("$t=(Get-CimInstance Win32_PhysicalMemory | Select-Object -First 1).SMBIOSMemoryType; switch($t){20{'DDR'}21{'DDR2'}24{'DDR3'}26{'DDR4'}34{'DDR5'}default{\"N/A ($t)\"}}")
+            .unwrap_or_else(|| "N/A".to_string())
     } else if cfg!(target_os = "linux") {
         run_stdout(
             "sh",
@@ -605,13 +696,13 @@ fn get_ram_type() -> String {
             ],
         )
         .map(|s| s.trim().to_string())
-        .unwrap_or_else(|| "Unknown".to_string())
+        .unwrap_or_else(|| "N/A".to_string())
     } else if cfg!(target_os = "macos") {
         run_stdout("sh", &["-c", "system_profiler SPMemoryDataType 2>/dev/null | grep 'Type:' | head -1 | cut -d: -f2"])
             .map(|s| s.trim().to_string())
-            .unwrap_or_else(|| "Unknown".to_string())
+            .unwrap_or_else(|| "N/A".to_string())
     } else {
-        "Unknown".to_string()
+        "N/A".to_string()
     }
 }
 
@@ -645,7 +736,7 @@ fn get_ram_manufacturer() -> String {
             "(Get-CimInstance Win32_PhysicalMemory | Select-Object -First 1).Manufacturer",
         )
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty() && s != "Unknown")
+        .filter(|s| !s.is_empty() && s != "N/A" && !s.eq_ignore_ascii_case("Unknown"))
         .unwrap_or_default()
     } else if cfg!(target_os = "linux") {
         run_stdout(
@@ -653,7 +744,12 @@ fn get_ram_manufacturer() -> String {
             &["-c", "dmidecode -t memory 2>/dev/null | grep -m1 -E 'Manufacturer:[[:space:]]*[^ ]' | cut -d: -f2"],
         )
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("Unknown") && !s.eq_ignore_ascii_case("Not Specified"))
+        .filter(|s| {
+            !s.is_empty()
+                && !s.eq_ignore_ascii_case("N/A")
+                && !s.eq_ignore_ascii_case("Unknown")
+                && !s.eq_ignore_ascii_case("Not Specified")
+        })
         .unwrap_or_default()
     } else if cfg!(target_os = "macos") {
         run_stdout(
@@ -709,7 +805,7 @@ fn get_disk_model() -> String {
         run_powershell("(Get-CimInstance Win32_DiskDrive | Select-Object -First 1).Model")
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "Unknown".to_string())
+            .unwrap_or_else(|| "N/A".to_string())
     } else if cfg!(target_os = "linux") {
         run_stdout(
             "sh",
@@ -720,7 +816,7 @@ fn get_disk_model() -> String {
         )
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "Unknown".to_string())
+        .unwrap_or_else(|| "N/A".to_string())
     } else if cfg!(target_os = "macos") {
         run_stdout(
             "sh",
@@ -731,9 +827,9 @@ fn get_disk_model() -> String {
         )
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "Unknown".to_string())
+        .unwrap_or_else(|| "N/A".to_string())
     } else {
-        "Unknown".to_string()
+        "N/A".to_string()
     }
 }
 
@@ -755,7 +851,7 @@ fn get_disk_support() -> String {
         } else if upper.contains("HDD") {
             "HDD".to_string()
         } else {
-            "Unknown".to_string()
+            "N/A".to_string()
         }
     } else if cfg!(target_os = "linux") {
         run_stdout(
@@ -765,12 +861,12 @@ fn get_disk_support() -> String {
                 "d=$(lsblk -dno NAME,TYPE 2>/dev/null | awk '$2==\"disk\"{print $1; exit}'); \
                  if echo \"$d\" | grep -q '^nvme'; then echo 'NVMe SSD'; \
                  elif [ \"$(cat /sys/block/$d/queue/rotational 2>/dev/null)\" = '0' ]; then echo 'SATA SSD'; \
-                 elif [ -n \"$d\" ]; then echo HDD; else echo Unknown; fi",
+                 elif [ -n \"$d\" ]; then echo HDD; else echo N/A; fi",
             ],
         )
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "Unknown".to_string())
+        .unwrap_or_else(|| "N/A".to_string())
     } else if cfg!(target_os = "macos") {
         run_stdout(
             "sh",
@@ -782,9 +878,9 @@ fn get_disk_support() -> String {
         )
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "Unknown".to_string())
+        .unwrap_or_else(|| "N/A".to_string())
     } else {
-        "Unknown".to_string()
+        "N/A".to_string()
     }
 }
 
@@ -795,7 +891,7 @@ fn get_display() -> String {
             unsafe {
                 let hdc = GetDC(std::ptr::null());
                 if hdc.is_null() {
-                    return "Unknown".to_string();
+                    return "N/A".to_string();
                 }
                 let w = GetDeviceCaps(hdc, 8);
                 let h = GetDeviceCaps(hdc, 10);
@@ -804,13 +900,13 @@ fn get_display() -> String {
                 if w > 0 && h > 0 {
                     format!("{}x{} @ {}Hz", w, h, if r > 0 { r } else { 60 })
                 } else {
-                    "Unknown".to_string()
+                    "N/A".to_string()
                 }
             }
         }
         #[cfg(not(windows))]
         {
-            "Unknown".to_string()
+            "N/A".to_string()
         }
     } else if cfg!(target_os = "linux") {
         // Pick the mode line marked with '*' (the currently active mode),
@@ -854,7 +950,7 @@ fn get_display() -> String {
                 &["-c", "for f in /sys/class/drm/*/modes; do [ -s \"$f\" ] && awk 'NR==1{print; exit}' \"$f\" && break; done 2>/dev/null"],
             )
         })
-        .unwrap_or_else(|| "Unknown".to_string())
+        .unwrap_or_else(|| "N/A".to_string())
     } else if cfg!(target_os = "macos") {
         run_stdout(
             "sh",
@@ -864,9 +960,9 @@ fn get_display() -> String {
             ],
         )
         .map(|s| s.replace("Resolution:", "").trim().to_string())
-        .unwrap_or_else(|| "Unknown".to_string())
+        .unwrap_or_else(|| "N/A".to_string())
     } else {
-        "Unknown".to_string()
+        "N/A".to_string()
     }
 }
 
@@ -895,7 +991,7 @@ fn get_ports() -> String {
             }
         }
         if parts.is_empty() {
-            "Unknown".to_string()
+            "N/A".to_string()
         } else {
             parts.join(", ")
         }
@@ -918,7 +1014,7 @@ fn get_ports() -> String {
             parts.push("Audio".to_string());
         }
         if parts.is_empty() {
-            "Unknown".to_string()
+            "N/A".to_string()
         } else {
             parts.join(", ")
         }
@@ -949,12 +1045,12 @@ fn get_ports() -> String {
             parts.push("Audio".to_string());
         }
         if parts.is_empty() {
-            "Unknown".to_string()
+            "N/A".to_string()
         } else {
             parts.join(", ")
         }
     } else {
-        "Unknown".to_string()
+        "N/A".to_string()
     }
 }
 
@@ -1019,7 +1115,7 @@ fn get_shell() -> String {
                     .file_stem()
                     .map(|s| s.to_string_lossy().to_string())
             })
-            .unwrap_or_else(|| "Unknown".to_string())
+            .unwrap_or_else(|| "N/A".to_string())
     }
 }
 
@@ -1035,7 +1131,7 @@ fn get_terminal() -> String {
         env::var("TERM_PROGRAM")
             .ok()
             .or_else(|| env::var("TERM").ok())
-            .unwrap_or_else(|| "Unknown".to_string())
+            .unwrap_or_else(|| "N/A".to_string())
     }
 }
 
@@ -1194,7 +1290,7 @@ fn get_battery() -> String {
                 let s = match bat_ac {
                     0 => "Discharging",
                     1 => "AC",
-                    _ => "Unknown",
+                    _ => "N/A",
                 };
                 let health = run_powershell(
                     "$d=(Get-CimInstance -Namespace root\\wmi -ClassName BatteryStaticData -ErrorAction SilentlyContinue | Select-Object -First 1).DesignedCapacity; \
@@ -1585,7 +1681,7 @@ fn is_cloud_vendor(vendor: &str) -> bool {
 }
 
 /// One `Environment` value such as `Docker / Kubernetes`, `WSL2 / Docker`,
-/// `VPS (Amazon EC2)`, `Virtual Machine (KVM)`, `Physical`, or `Unknown`.
+/// `VPS (Amazon EC2)`, `Virtual Machine (KVM)`, `Physical`, or `N/A`.
 #[cfg(any(target_os = "linux", test))]
 fn detect_environment(signals: &EnvSignals) -> String {
     let mut parts: Vec<&str> = Vec::new();
@@ -1613,7 +1709,7 @@ fn detect_environment(signals: &EnvSignals) -> String {
     if signals.proc_readable {
         "Physical".to_string()
     } else {
-        "Unknown".to_string()
+        "N/A".to_string()
     }
 }
 
@@ -1824,14 +1920,14 @@ fn resource_rows(host: &HostView, limits: &ResourceLimits) -> Vec<(&'static str,
     };
     rows.push(("CPU Usage", cpu_usage));
 
-    let mut gpu = host.gpu.to_string();
-    if limits.container
-        && limits.gpu_accessible == Some(false)
-        && host.gpu != "Unknown"
-        && host.gpu != "N/A"
-    {
-        gpu = format!("{gpu} (no device access)");
-    }
+    let gpu = match gpu_adapter_name(host.gpu) {
+        Some(name) if limits.container && limits.gpu_accessible == Some(false) => {
+            format!("{name} (no device access)")
+        }
+        Some(name) => name.to_string(),
+        None if host.gpu == "None" => "None".to_string(),
+        None => "N/A".to_string(),
+    };
     rows.push(("GPU", gpu));
     rows.push(("GPU Usage", host.gpu_usage.to_string()));
 
@@ -1868,14 +1964,10 @@ fn resource_rows(host: &HostView, limits: &ResourceLimits) -> Vec<(&'static str,
 
     rows.push(("Disk", host.disk.to_string()));
 
+    if let Some(quota) = &limits.disk_quota {
+        rows.push(("Disk Quota", quota.clone()));
+    }
     if limits.container {
-        rows.push((
-            "Disk Quota",
-            limits
-                .disk_quota
-                .clone()
-                .unwrap_or_else(|| "Unknown".to_string()),
-        ));
         if let Some(user) = user_row(limits) {
             rows.push(("User", user));
         }
@@ -2090,11 +2182,6 @@ fn collect_limits() -> (ResourceLimits, Option<String>) {
     limits.container = runtime.is_some() || kubernetes;
     limits.gpu_accessible = if limits.container {
         Some(gpu_device_present())
-    } else {
-        None
-    };
-    limits.disk_quota = if limits.container {
-        Some("Unknown".to_string())
     } else {
         None
     };
@@ -2529,7 +2616,7 @@ fn print_hardware_info(sys: &System) {
                 let s = match bat_ac {
                     0 => "Discharging",
                     1 => "AC",
-                    _ => "Unknown",
+                    _ => "N/A",
                 };
                 let health = match (win_hw.bat_static, win_hw.bat_full) {
                     (Some(d), Some(f)) if d > 0.0 => Some((f / d * 100.0).round() as u32),
@@ -2678,7 +2765,7 @@ fn main() {
         .cpus()
         .first()
         .map(|cpu| fmt_cpu_brand(cpu.brand().trim()))
-        .unwrap_or_else(|| "Unknown".to_string());
+        .unwrap_or_else(|| "N/A".to_string());
 
     let mut entries: Vec<(&'static str, String)> = vec![("OS", os)];
 
@@ -2934,14 +3021,14 @@ mod tests {
         );
         assert_eq!(
             parse_disk_support_from_strings("Generic USB Drive", "USB"),
-            "Unknown"
+            "N/A"
         );
     }
 
     #[test]
     fn test_parse_ports() {
         assert_eq!(parse_ports(4, 2, 1), "USB x4, Video Out x2, Audio x1");
-        assert_eq!(parse_ports(0, 0, 0), "Unknown");
+        assert_eq!(parse_ports(0, 0, 0), "N/A");
     }
 
     #[test]
@@ -3135,7 +3222,7 @@ mod tests {
             parse_virt_vendor("", "Microsoft Corporation", "flags\t\t: fpu vme hypervisor"),
             Some("Hyper-V")
         );
-        // Unknown vendor plus the flag is a generic hypervisor.
+        // Unrecognised vendor plus the flag is a generic hypervisor.
         assert_eq!(
             parse_virt_vendor("", "", "flags\t\t: fpu vme hypervisor"),
             Some("Hypervisor")
@@ -3223,7 +3310,7 @@ mod tests {
         assert_eq!(detect_environment(&signals), "Physical");
 
         let unreadable = EnvSignals::default();
-        assert_eq!(detect_environment(&unreadable), "Unknown");
+        assert_eq!(detect_environment(&unreadable), "N/A");
     }
 
     #[test]
@@ -3437,7 +3524,6 @@ mod tests {
             user: Some("jovyan".to_string()),
             no_new_privs: Some(true),
             gpu_accessible: Some(false),
-            disk_quota: Some("Unknown".to_string()),
             ..ResourceLimits::default()
         };
         let rows = resource_rows(&host_view(), &limits);
@@ -3455,7 +3541,6 @@ mod tests {
                 "RAM Limit",
                 "RAM Usage",
                 "Disk",
-                "Disk Quota",
                 "User",
                 "Privileges",
             ]
@@ -3487,6 +3572,77 @@ mod tests {
         assert_eq!(value(&rows, "User").as_deref(), Some("jovyan (UID 1000)"));
         assert!(value(&rows, "Environment").is_none());
         assert!(value(&rows, "Memory").is_none());
+    }
+
+    #[test]
+    fn test_resource_rows_show_disk_quota_only_when_known() {
+        let limits = ResourceLimits {
+            disk_quota: Some("10 GiB".to_string()),
+            ..ResourceLimits::default()
+        };
+        let rows = resource_rows(&host_view(), &limits);
+        assert_eq!(value(&rows, "Disk Quota").as_deref(), Some("10 GiB"));
+    }
+
+    #[test]
+    fn test_parse_pci_gpu_class_accepts_display_classes() {
+        assert_eq!(parse_pci_gpu_class("0x030000"), Some(true));
+        assert_eq!(parse_pci_gpu_class("0x030200"), Some(true));
+        assert_eq!(parse_pci_gpu_class("0x038000"), Some(true));
+        assert_eq!(parse_pci_gpu_class("0x020000"), Some(false));
+        assert_eq!(parse_pci_gpu_class(""), None);
+        assert_eq!(parse_pci_gpu_class("0xzz0000"), None);
+        assert_eq!(parse_pci_gpu_class("0x+20000"), None);
+        assert_eq!(parse_pci_gpu_class("0x03"), None);
+    }
+
+    #[test]
+    fn test_pci_gpu_scan_reports_unavailable_for_invalid_directory() {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        assert_eq!(scan_pci_gpu(&manifest), "N/A");
+    }
+
+    #[test]
+    fn test_pci_gpu_scan_distinguishes_no_adapter_from_invalid_class() {
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pci");
+        assert_eq!(scan_pci_gpu(&fixtures.join("no-adapter")), "None");
+        assert_eq!(scan_pci_gpu(&fixtures.join("invalid-class")), "N/A");
+    }
+
+    #[test]
+    fn test_parse_lspci_gpu_matches_class_and_rejects_placeholders() {
+        let ethernet = "3d:00.0 Ethernet controller: Intel Corporation Ethernet Controller";
+        let placeholder = "00:01.0 VGA compatible controller: Unknown";
+        let gpu = "00:02.0 3D controller: NVIDIA Corporation Device";
+        assert_eq!(parse_lspci_gpu(ethernet), None);
+        assert_eq!(parse_lspci_gpu(placeholder), None);
+        assert_eq!(
+            parse_lspci_gpu(&format!("{ethernet}\n{placeholder}\n{gpu}")),
+            Some("NVIDIA Corporation Device")
+        );
+    }
+
+    #[test]
+    fn test_resource_rows_do_not_annotate_missing_gpu() {
+        let limits = ResourceLimits {
+            container: true,
+            gpu_accessible: Some(false),
+            ..ResourceLimits::default()
+        };
+        for (gpu, expected) in [("Unknown", "N/A"), ("N/A", "N/A"), ("None", "None")] {
+            let host = HostView { gpu, ..host_view() };
+            let rows = resource_rows(&host, &limits);
+            assert_eq!(value(&rows, "GPU").as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn test_pci_gpu_vendor_name_maps_known_vendors() {
+        assert_eq!(pci_gpu_vendor_name("0x10de"), "NVIDIA");
+        assert_eq!(pci_gpu_vendor_name("0x1002"), "AMD");
+        assert_eq!(pci_gpu_vendor_name("0x8086"), "Intel");
+        assert_eq!(pci_gpu_vendor_name("0x1234"), "QEMU");
+        assert_eq!(pci_gpu_vendor_name("0xffff"), "PCI GPU");
     }
 
     #[test]

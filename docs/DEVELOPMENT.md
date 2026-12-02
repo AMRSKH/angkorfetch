@@ -135,7 +135,7 @@ AngkorFetch reads native OS APIs directly rather than querying external shells o
      - `/proc/self/status` for `Uid` (real and effective UID) and `NoNewPrivs`.
      - `/proc/sys/kernel/osrelease` + `/proc/version` for WSL/WSL2, and `/proc/cpuinfo` for the `hypervisor` flag (the CPU model row comes from `sysinfo`), with `/sys/class/dmi/id/sys_vendor` and `product_name` for VM/VPS detection.
      - `/proc/self/mountinfo` for container and Kubernetes markers.
-     - `/dev/dri` and `/dev/nvidia0` to tell a host GPU from a GPU the environment can actually reach.
+     - `/sys/bus/pci/devices` (display class `0x03`) as the GPU fallback when `lspci` provides no adapter name. A complete scan with no visible display adapter reports `None`; an incomplete scan with no match reports `N/A`. `/dev/dri` and `/dev/nvidia0` are used as container GPU-access signals.
      - Marker files `/.dockerenv` and `/run/.containerenv`; marker variables `KUBERNETES_SERVICE_HOST`, the Jupyter markers `JUPYTER_RUNTIME_DIR`, `JPY_PARENT_PID`, `JUPYTER_SERVER_URL`, `JUPYTER_SERVER_ROOT`, and `JUPYTER_PORT` (names only, never values, and `JUPYTER_TOKEN` is never read), plus `USER`/`LOGNAME` for the `User` row when available.
 
 3. **macOS**:
@@ -145,15 +145,15 @@ AngkorFetch reads native OS APIs directly rather than querying external shells o
 
 ### Environment and Resource Limits (Linux)
 
-Environment detection and resource limits are Linux-only and `cfg`-gated, so the Windows and macOS code paths print exactly what they printed before.
+Environment detection and resource limits are Linux-only and `cfg`-gated. Missing values are labelled `N/A` across all platforms.
 
 - **I/O stays in two small readers.** `collect_limits()` is the one collector for detection and limits, reading the files listed above with `std::fs`; `cgroup_cpu_sample()` is the single reader behind the two `cpu.stat`/`cpuacct.usage` samples taken around the existing 200 ms window in `main()`. Neither adds a subprocess or a crate, and `nvidia-smi` remains the only optional probe it already was.
 - **Parsers are pure.** Every format is handled by a `parse_*` helper that takes a `&str` or a slice of values and returns an `Option`, so every `parse_*` parser and formatter is unit-tested on every host; the Linux file I/O itself is not executed by the test suite on Windows.
 - **One row planner.** `resource_rows()` decides the `Host`/`Limit` rows and emits a limit row only when the limit is finite and smaller than the host value, so a physical machine or a full VPS never shows duplicate Host/Limit pairs.
-- **Best-effort, no panics.** A missing, unreadable, or malformed file (or an unknown vendor string) leaves the field empty, which drops the row or reports `Unknown`; nothing aborts the run.
+- **Best-effort, no panics.** A missing, unreadable, or malformed file (or an unknown vendor string) leaves the field empty, which drops the row or reports `N/A`; nothing aborts the run.
 
 ## Core Design Principles
 
 - **Zero runtime overhead**: Only 3 dependencies allowed: `sysinfo`, `colored`, and `terminal_size`. Do not add heavy crates.
-- **Graceful degradation**: Never crash or panic on missing hardware or permission denials. If a field cannot be determined, output `Unknown` or `N/A`.
+- **Graceful degradation**: Never crash or panic on missing hardware or permission denials. If a field cannot be determined, output `N/A`.
 - **Preserve terminal adaptability**: Maintain the adaptive banner logic that selects 24-bit truecolor or 16-color gradients and adjusts ASCII width based on terminal size.

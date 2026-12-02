@@ -12,8 +12,8 @@
 
 * **Instant & lightweight**: Written in pure Rust with only three dependencies (`sysinfo`, `colored`, `terminal_size`). No Python, Node, or shell framework required.
 * **Direct OS query**: Reads actual system metrics from Windows Registry & CIM/WMI, Linux `/sys` & DMI, and macOS `sysctl` & `system_profiler`.
-* **Environment-aware on Linux**: Distinguishes host hardware from the limits the current environment really has — Docker, Podman, Kubernetes, LXC/LXD, WSL/WSL2, VMs and VPSes, or Jupyter — using cgroup v1/v2 CPU quotas, CPU affinity, memory limits, and privilege markers. Detection is best-effort: the `Environment` row is omitted when nothing is detected (a physical host), `Unknown` is printed when the process cgroup information cannot be read at all, and limits that cannot be read drop their row or print `Unknown`.
-* **Graceful degradation**: Missing or restricted fields report `Unknown` or `N/A` cleanly without crashing or aborting the run.
+* **Environment-aware on Linux**: Distinguishes host hardware from the limits the current environment really has — Docker, Podman, Kubernetes, LXC/LXD, WSL/WSL2, VMs and VPSes, or Jupyter — using cgroup v1/v2 CPU quotas, CPU affinity, memory limits, and privilege markers. Detection is best-effort: the `Environment` row is omitted when nothing is detected (a physical host), `N/A` is printed when the process cgroup information cannot be read at all, and limits that cannot be read drop their row or print `N/A`.
+* **Graceful degradation**: Missing or restricted fields report `N/A` cleanly without crashing or aborting the run.
 * **Terminal-adaptive design**: Picks a full, compact, or no logo to fit the terminal width, and a 24-bit truecolor or 16-color gradient depending on the terminal.
 
 ---
@@ -151,7 +151,6 @@ Simulated container example (Linux, Docker / Kubernetes). Row names and the reso
  ● RAM Limit    ❯ 512 MiB (335.5 MiB free)
  ● RAM Usage    ❯ 176.5 MiB / 512 MiB (34.5%)
  ● Disk         ❯ 100.0 GiB / 500.0 GiB (20%)
- ● Disk Quota   ❯ Unknown
  ● User         ❯ jovyan (UID 1000)
  ● Privileges   ❯ Restricted (NoNewPrivs)
  ● Shell        ❯ bash
@@ -222,8 +221,8 @@ sudo dnf remove angkorfetch
 ## Troubleshooting
 
 * **Linux Root Privileges**: On Linux, hardware serial numbers and RAM vendor/speed metrics require root privileges to read `/sys/class/dmi` and `dmidecode`. For full diagnostics run `sudo "$(command -v angkorfetch)" --hinfo`; the full path is needed because `sudo` usually does not search `~/.local/bin` or `~/.cargo/bin`.
-* **Wayland Displays**: Display detection tries `xrandr`, then `wlr-randr`, then the kernel DRM mode list in `/sys/class/drm`. Without XWayland or `wlr-randr` the value comes from DRM (resolution only, no refresh rate). It reports `Unknown` only if all three fail.
-* **WSL (Windows Subsystem for Linux)**: WSL operates in a virtualized container. Host-level hardware fields (Motherboard BIOS, Serial, Battery) will report `Unknown`.
+* **Wayland Displays**: Display detection tries `xrandr`, then `wlr-randr`, then the kernel DRM mode list in `/sys/class/drm`. Without XWayland or `wlr-randr` the value comes from DRM (resolution only, no refresh rate). It reports `N/A` only if all three fail.
+* **WSL (Windows Subsystem for Linux)**: WSL operates in a virtualized container. Host-level hardware fields (Motherboard BIOS, Serial, Battery) will report `N/A`.
 * **Confinement**: Strict sandbox environments (such as Snap confinement) may restrict access to `/sys/class/dmi`.
 
 ---

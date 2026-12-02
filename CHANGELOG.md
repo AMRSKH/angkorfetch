@@ -11,7 +11,7 @@ fixed; user-facing detail lives in [README.md](README.md) and the data sources a
 - Linux environment detection from several independent signals (files, cgroup layout, kernel
   strings, DMI, `/proc/cpuinfo`, and named markers). Values: `Docker`, `Podman`, `Kubernetes`,
   `LXC/LXD`, `WSL`/`WSL2`, `Virtual Machine (<vendor>)`, `VPS (<vendor>)`, `Jupyter`, `Physical`,
-  `Unknown`, combined when true (`Docker / Kubernetes`, `WSL2 / Docker`, `Docker / Jupyter`).
+  `N/A`, combined when true (`Docker / Kubernetes`, `WSL2 / Docker`, `Docker / Jupyter`).
 - cgroup v2 and v1 CPU reporting: `cpu.max` and `cpu.cfs_quota_us`/`cpu.cfs_period_us` quotas,
   `cpuset.cpus.effective`/`cpuset.cpus` affinity, fractional allocations such as `0.15 vCPU`,
   and the `Host CPU` / `CPU Limit` rows.
@@ -20,10 +20,10 @@ fixed; user-facing detail lives in [README.md](README.md) and the data sources a
 - Memory limit, usage, free, and swap rows from `memory.max`/`memory.current` and
   `memory.limit_in_bytes`/`memory.usage_in_bytes` (v1 and v2), plus `memory.swap.max`/
   `memory.swap.current` and the `memory.memsw.*` pair.
-- `Disk Quota` (reports `Unknown` inside a container, because `std` has no `statfs`), `User`
-  (`jovyan (UID 1000)`, plus `EUID` when it differs), and `Privileges` (`root`,
-  `Restricted (NoNewPrivs)`, or `Normal`) rows.
-- ` (no device access)` note on `GPU` when a container cannot see `/dev/dri` or `/dev/nvidia0`.
+- `User` (`jovyan (UID 1000)`, plus `EUID` when it differs) and `Privileges` (`root`,
+  `Restricted (NoNewPrivs)`, or `Normal`) rows. A `Disk Quota` row is shown only when a quota
+  value is actually known; it is omitted rather than printed as unknown.
+- ` (no device access)` note on a detected `GPU` when a container cannot see `/dev/dri` or `/dev/nvidia0`.
 
 ### Changed
 
@@ -32,6 +32,9 @@ fixed; user-facing detail lives in [README.md](README.md) and the data sources a
 - `Environment` is printed directly after `OS` on Linux, and inserted after `Serial` with
   `--hinfo`. No new command-line flags.
 - README and `docs/DEVELOPMENT.md` document the new rows and data sources.
+- Every user-visible `Unknown` is now `N/A`, on all platforms, so missing values use one word.
+- On Linux, GPU detection falls back to a sysfs PCI scan when `lspci` provides no adapter name.
+  A complete scan with no visible display adapter reports `None`; unavailable data reports `N/A`.
 
 ### Fixed
 
@@ -44,11 +47,12 @@ fixed; user-facing detail lives in [README.md](README.md) and the data sources a
   `JUPYTER_PORT` is now detected as `Jupyter` instead of a plain container or Kubernetes
   environment. Marker names are read, never their values.
 
-Windows and macOS output is unchanged. Linux container and cgroup behaviour is covered by unit
-tests with fixtures on Windows, and was confirmed once in a live Kubernetes/Jupyter pod on
-2026-12-02 (`cpu.max 15000 100000` -> `0.15 vCPU`, `memory.max 536870912` -> `512 MiB`). Docker,
-Podman, LXC/LXD, WSL2, and bare-metal Linux runs were not performed for this release, so those
-rows are the code's documented behaviour, not captured output.
+Aside from `Unknown` becoming `N/A`, Windows and macOS output is unchanged. Linux container and
+cgroup behaviour is covered by unit tests with fixtures on Windows, and was confirmed once in a
+live Kubernetes/Jupyter pod on 2026-12-02 (`cpu.max 15000 100000` -> `0.15 vCPU`,
+`memory.max 536870912` -> `512 MiB`). Docker, Podman, LXC/LXD, WSL2, and bare-metal Linux runs
+were not performed for this release, so those rows are the code's documented behaviour, not
+captured output.
 
 ## [1.2.1]
 
