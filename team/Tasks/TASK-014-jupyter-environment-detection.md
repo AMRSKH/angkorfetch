@@ -212,3 +212,7 @@ CHANGELOG wording fix), both independent `qa-review` subagent runs.
   there is no design choice to make.
 - The live Jupyter run is the first real Linux/container integration test for TASK-013; it
   confirmed the cgroup parsers and exposed only this marker gap.
+- **Live confirmation (2026-12-02):** after rebuilding `dev` at `552eb5e` in the managed
+  Kubernetes/Jupyter pod, both `angkorfetch` and `angkorfetch --hinfo` printed
+  `Environment ❯ Kubernetes / Jupyter`, with `CPU Limit ❯ 0.15 vCPU`, `RAM Limit ❯ 512 MiB`, and
+  `RAM Usage ❯ 362.8 MiB / 512 MiB (70.9%)`. This closes the only item QA could not verify.
