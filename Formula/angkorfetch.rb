@@ -7,25 +7,25 @@ class Angkorfetch < Formula
 
   on_macos do
     on_arm do
-      url "https://github.com/AMRSKH/angkorfetch/releases/download/v1.2.1/angkorfetch-macos-aarch64.tar.gz"
-      sha256 "4d09460aaa454709bbd01978b9fbba32c91991ed0e107293d88596ac439ac31d"
+      url "https://github.com/AMRSKH/angkorfetch/releases/download/v1.2.2/angkorfetch-macos-aarch64.tar.gz"
+      sha256 "f05c5f68db83329ad3fe3822183e8641a82b2c104f25af81f2f4d584f023e644"
     end
 
     on_intel do
-      url "https://github.com/AMRSKH/angkorfetch/releases/download/v1.2.1/angkorfetch-macos-x86_64.tar.gz"
-      sha256 "f9fc81ef78b7e83dc0f39546ba21982ddd0c5e133c7085a5a6bc9b67ec543b23"
+      url "https://github.com/AMRSKH/angkorfetch/releases/download/v1.2.2/angkorfetch-macos-x86_64.tar.gz"
+      sha256 "9069637720bcee5ca6189c7a9c45ff14ac0406a6cbc2584f5ecf8e9cdc738e21"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/AMRSKH/angkorfetch/releases/download/v1.2.1/angkorfetch-linux-aarch64.tar.gz"
-      sha256 "a0dc39947fe224cfe89f580466a4cabaeefd1250acffefcb0ad5f0fab15841d8"
+      url "https://github.com/AMRSKH/angkorfetch/releases/download/v1.2.2/angkorfetch-linux-aarch64.tar.gz"
+      sha256 "f25a0e7327b5447a8a54faac8b7abd6fb9bf15031f393f44799cfb53ca19c61f"
     end
 
     on_intel do
-      url "https://github.com/AMRSKH/angkorfetch/releases/download/v1.2.1/angkorfetch-linux-x86_64.tar.gz"
-      sha256 "a4e46ab93a9f8252c8c7cfa53d992aa1857023096c3f8cc12d0e3207beabfea2"
+      url "https://github.com/AMRSKH/angkorfetch/releases/download/v1.2.2/angkorfetch-linux-x86_64.tar.gz"
+      sha256 "0500df8b5ac65aceef0e0e98f76b97e1bc3b0097130b45977f5486839a096b83"
     end
   end
 
