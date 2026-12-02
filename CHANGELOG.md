@@ -40,11 +40,15 @@ fixed; user-facing detail lives in [README.md](README.md) and the data sources a
 - Hyper-V and Azure guests are detected from SMBIOS (`Microsoft Corporation` + `Virtual Machine`)
   or an x86 `hypervisor` CPU flag instead of falling back to `Physical`.
 - Cloud providers are labelled `VPS (vendor)` rather than `Virtual Machine (vendor)`.
+- A Jupyter container that only sets `JUPYTER_SERVER_URL`, `JUPYTER_SERVER_ROOT`, or
+  `JUPYTER_PORT` is now detected as `Jupyter` instead of a plain container or Kubernetes
+  environment. Marker names are read, never their values.
 
 Windows and macOS output is unchanged. Linux container and cgroup behaviour is covered by unit
-tests with fixtures on Windows; no live Docker, Podman, Kubernetes, LXC/LXD, WSL2, or bare-metal
-Linux run was performed for this release, so those rows are the code's documented behaviour, not
-captured output.
+tests with fixtures on Windows, and was confirmed once in a live Kubernetes/Jupyter pod on
+2026-12-02 (`cpu.max 15000 100000` -> `0.15 vCPU`, `memory.max 536870912` -> `512 MiB`). Docker,
+Podman, LXC/LXD, WSL2, and bare-metal Linux runs were not performed for this release, so those
+rows are the code's documented behaviour, not captured output.
 
 ## [1.2.1]
 

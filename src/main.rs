@@ -1548,6 +1548,21 @@ fn parse_kubernetes_marker(cgroup: &str, mountinfo: &str, service_env: bool) -> 
     has_marker("kubepods") || has_marker("kubelet") || has_marker("kubernetes")
 }
 
+/// Jupyter markers, matched by name only. A Jupyter server in a managed container may set only
+/// `JUPYTER_SERVER_URL` / `JUPYTER_SERVER_ROOT` / `JUPYTER_PORT`, so those count alongside the
+/// classic notebook markers. Marker values are never read, and `JUPYTER_TOKEN` is never touched.
+#[cfg(any(target_os = "linux", test))]
+fn jupyter_marker_present<F: Fn(&str) -> bool>(has: F) -> bool {
+    const MARKERS: [&str; 5] = [
+        "JUPYTER_RUNTIME_DIR",
+        "JPY_PARENT_PID",
+        "JUPYTER_SERVER_URL",
+        "JUPYTER_SERVER_ROOT",
+        "JUPYTER_PORT",
+    ];
+    MARKERS.iter().any(|name| has(name))
+}
+
 /// Independent detection signals gathered by `collect_limits` (or a test).
 #[cfg(any(target_os = "linux", test))]
 #[derive(Debug, Default)]
@@ -2065,8 +2080,7 @@ fn collect_limits() -> (ResourceLimits, Option<String>) {
     let docker_file = std::path::Path::new("/.dockerenv").exists();
     let podman_file = std::path::Path::new("/run/.containerenv").exists();
     let kubernetes_env = env::var_os("KUBERNETES_SERVICE_HOST").is_some();
-    let jupyter =
-        env::var_os("JUPYTER_RUNTIME_DIR").is_some() || env::var_os("JPY_PARENT_PID").is_some();
+    let jupyter = jupyter_marker_present(|name| env::var_os(name).is_some());
 
     let wsl = parse_wsl_marker(&kernel).or_else(|| parse_wsl_marker(&proc_version));
     let runtime = parse_container_runtime(&cgroup, &mountinfo, docker_file, podman_file);
@@ -3240,6 +3254,38 @@ mod tests {
             ..EnvSignals::default()
         };
         assert_eq!(detect_environment(&signals), "Docker / Jupyter");
+
+        let kubernetes = EnvSignals {
+            kubernetes: true,
+            jupyter: true,
+            proc_readable: true,
+            ..EnvSignals::default()
+        };
+        assert_eq!(detect_environment(&kubernetes), "Kubernetes / Jupyter");
+    }
+
+    /// The managed Jupyter pod only sets `JUPYTER_SERVER_URL` / `_ROOT` / `JUPYTER_PORT`, so a
+    /// two-marker check reported it as plain `Kubernetes`.
+    #[test]
+    fn test_jupyter_marker_accepts_any_known_marker() {
+        for marker in [
+            "JUPYTER_RUNTIME_DIR",
+            "JPY_PARENT_PID",
+            "JUPYTER_SERVER_URL",
+            "JUPYTER_SERVER_ROOT",
+            "JUPYTER_PORT",
+        ] {
+            assert!(
+                jupyter_marker_present(|name| name == marker),
+                "{marker} should count as a Jupyter marker"
+            );
+        }
+    }
+
+    #[test]
+    fn test_jupyter_marker_rejects_empty_environment() {
+        assert!(!jupyter_marker_present(|_| false));
+        assert!(!jupyter_marker_present(|name| name == "JUPYTER_TOKEN"));
     }
 
     #[test]

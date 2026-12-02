@@ -136,7 +136,7 @@ AngkorFetch reads native OS APIs directly rather than querying external shells o
      - `/proc/sys/kernel/osrelease` + `/proc/version` for WSL/WSL2, and `/proc/cpuinfo` for the `hypervisor` flag (the CPU model row comes from `sysinfo`), with `/sys/class/dmi/id/sys_vendor` and `product_name` for VM/VPS detection.
      - `/proc/self/mountinfo` for container and Kubernetes markers.
      - `/dev/dri` and `/dev/nvidia0` to tell a host GPU from a GPU the environment can actually reach.
-     - Marker files `/.dockerenv` and `/run/.containerenv`; marker variables `KUBERNETES_SERVICE_HOST`, `JUPYTER_RUNTIME_DIR`, and `JPY_PARENT_PID`, plus `USER`/`LOGNAME` for the `User` row when available.
+     - Marker files `/.dockerenv` and `/run/.containerenv`; marker variables `KUBERNETES_SERVICE_HOST`, the Jupyter markers `JUPYTER_RUNTIME_DIR`, `JPY_PARENT_PID`, `JUPYTER_SERVER_URL`, `JUPYTER_SERVER_ROOT`, and `JUPYTER_PORT` (names only, never values, and `JUPYTER_TOKEN` is never read), plus `USER`/`LOGNAME` for the `User` row when available.
 
 3. **macOS**:
    - Query sysctl (`hw.model`, `machdep.cpu.brand_string`).
